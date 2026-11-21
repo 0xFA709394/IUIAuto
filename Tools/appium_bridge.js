@@ -43,7 +43,7 @@ import { createSimctl, looksLikeSimulatorModel } from './iua_simctl.js';
 const DEFAULT_BRIDGE_PORT = +(process.env.BRIDGE_PORT || 4723);
 const DEFAULT_APP_PORT = +(process.env.APP_PORT || 9800);
 const DEFAULT_BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1';
-const AGENT_VERSION = '0.8.0';
+const AGENT_VERSION = '0.9.0';
 
 const SUPPORTED_LOCATORS = new Set([
   'accessibility id', 'id', 'identifier', 'name', 'label', 'text',
@@ -256,6 +256,31 @@ export function createAppiumBridge(options = {}) {
   let session = null;
   let creatingSession = false;
   let lastCommandAt = Date.now();
+
+  // ---- Appium getLogs：缓存 App 流式日志（POST /session/:id/log 增量返回）----
+  const LOG_BUFFER_MAX = 4000;
+  const appLogBuffer = [];
+
+  function pushAppLog(entry) {
+    appLogBuffer.push({
+      timestamp: Date.now(),
+      level: String(entry?.level ?? 'info'),
+      message: String(entry?.message ?? ''),
+    });
+    if (appLogBuffer.length > LOG_BUFFER_MAX) {
+      appLogBuffer.splice(0, appLogBuffer.length - LOG_BUFFER_MAX);
+    }
+  }
+
+  /** Appium getLogs 语义：返回自上次调用以来的日志条目（增量） */
+  function drainAppLogs() {
+    const chunk = appLogBuffer.splice(0, appLogBuffer.length);
+    return chunk.map((entry) => ({
+      timestamp: new Date(entry.timestamp).toISOString(),
+      level: entry.level,
+      message: entry.message,
+    }));
+  }
 
   // ---- Appium Events API（GET/POST /session/:id/appium/events）----
   const eventLog = new Map(); // 事件名 -> 时间戳数组（Appium 格式）
@@ -698,6 +723,12 @@ export function createAppiumBridge(options = {}) {
   function screenshotQuality(currentSession) {
     const value = number(currentSession?.settings?.screenshotQuality, NaN);
     return Number.isFinite(value) ? Math.min(Math.max(Math.round(value), 0), 2) : 2;
+  }
+
+  /** appium:settings 的 snapshotMaxDepth → page_source 参数（App 端 0 = 不限深） */
+  function snapshotMaxDepthParams(currentSession) {
+    const depth = number(currentSession?.settings?.snapshotMaxDepth, 0);
+    return { maxDepth: depth > 0 ? Math.round(depth) : 0 };
   }
 
   /**
@@ -1288,7 +1319,7 @@ export function createAppiumBridge(options = {}) {
         return elementHandle(id);
       }
       case 'source': {
-        const data = await appSend('page_source', {}, 30);
+        const data = await appSend('page_source', snapshotMaxDepthParams(currentSession), 30);
         return data?.source ?? '';
       }
       case 'deviceinfo': {
@@ -1326,6 +1357,59 @@ export function createAppiumBridge(options = {}) {
       }
       case 'getreducetransparency': {
         return appManagement(currentSession, 'getReduceTransparency', options);
+      }
+      case 'openurl': {
+        const url = String(options.url || '');
+        if (!url) throw wdError('invalid argument', '缺少 url', 400);
+        await appSend('open_url', { url }, 20);
+        return null;
+      }
+      case 'type': {
+        const text = String(options.text ?? '');
+        if (!text) throw wdError('invalid argument', '缺少 text', 400);
+        await appSend('type_text', { text }, 20);
+        return null;
+      }
+      case 'getalertbuttons': {
+        const data = await appSend('alert', { action: 'get' }, 15);
+        return data?.buttons ?? [];
+      }
+      case 'selectalertbutton': {
+        const title = String(options.buttonLabel ?? options.name ?? '');
+        if (!title) throw wdError('invalid argument', '缺少 buttonLabel', 400);
+        const data = await appSend('alert', { action: 'tap_button', title }, 20);
+        return { clicked: data?.clickedButton ?? title };
+      }
+      case 'viewportrect': {
+        const info = await appSend('device_info', {}, 10);
+        const size = info?.windowSize || { width: 375, height: 812 };
+        const insets = info?.safeAreaInsets || { top: 0, left: 0, bottom: 0, right: 0 };
+        const statusBar = number(info?.statusBarHeight, insets.top || 0);
+        return {
+          left: number(insets.left),
+          top: statusBar,
+          width: Math.max(number(size.width) - number(insets.left) - number(insets.right), 0),
+          height: Math.max(number(size.height) - statusBar - number(insets.bottom), 0),
+        };
+      }
+      case 'swipefromelementtoelement': {
+        const fromId = extractElementId(options.startElement) ||
+          (typeof options.startElement === 'string' ? options.startElement : null);
+        const toId = extractElementId(options.endElement) ||
+          (typeof options.endElement === 'string' ? options.endElement : null);
+        if (!fromId || !toId) {
+          throw wdError('invalid argument', '缺少 startElement / endElement 句柄', 400);
+        }
+        const fromRect = await elementRect(requireElement(currentSession, fromId));
+        const toRect = await elementRect(requireElement(currentSession, toId));
+        await appSend('swipe', {
+          fromX: fromRect.x + fromRect.width / 2,
+          fromY: fromRect.y + fromRect.height / 2,
+          toX: toRect.x + toRect.width / 2,
+          toY: toRect.y + toRect.height / 2,
+          duration: Math.max(number(options.duration, 0.4), 0.05),
+        }, 20);
+        return null;
       }
       case 'orientation': {
         const data = await appSend('orientation');
@@ -1509,7 +1593,7 @@ export function createAppiumBridge(options = {}) {
     }
 
     if (method === 'GET' && (key === 'source' || key === 'appium/source')) {
-      const data = await appSend('page_source', {}, 30);
+      const data = await appSend('page_source', snapshotMaxDepthParams(currentSession), 30);
       return sendJSON(res, { value: data?.source ?? '' });
     }
     if (method === 'GET' && (key === 'screenshot' || key === 'appium/screenshot')) {
@@ -1581,6 +1665,12 @@ export function createAppiumBridge(options = {}) {
       return sendJSON(res, {
         value: { x: 0, y: 0, width: number(size.width), height: number(size.height) },
       });
+    }
+    // JSON Wire 兼容：legacy 窗口尺寸
+    if (method === 'GET' && key === 'window/size') {
+      const info = await appSend('device_info', {}, 10);
+      const size = info?.windowSize || info?.screen || { width: 375, height: 812 };
+      return sendJSON(res, { value: { width: number(size.width), height: number(size.height) } });
     }
     if (method === 'POST' && key === 'window/rect') {
       throw wdError('unsupported operation', 'IUIAuto 无法修改宿主 App 窗口尺寸', 500);
@@ -1812,6 +1902,46 @@ export function createAppiumBridge(options = {}) {
       const body = await readJSON(req);
       return sendJSON(res, { value: { events: eventsSnapshot(body.events) } });
     }
+    // Appium getLogs：日志来自 App 流式上报（server 需把 log 消息转发给 bridge.pushAppLog）
+    if (method === 'GET' && key === 'log/types') {
+      return sendJSON(res, { value: ['syslog'] });
+    }
+    if (method === 'POST' && key === 'log') {
+      const body = await readJSON(req);
+      const type = String(body.type || 'syslog').toLowerCase();
+      if (type !== 'syslog') {
+        throw wdError('unsupported operation', `仅支持 syslog（收到: ${type}）`, 500);
+      }
+      return sendJSON(res, { value: drainAppLogs() });
+    }
+    // 地理位置（W3C 标准 location 端点；仅模拟器，宿主 simctl location 模拟）
+    if (method === 'POST' && key === 'location') {
+      const body = await readJSON(req);
+      const udid = await requireSimulatorUdid(currentSession);
+      const set = await simctlCall(simctlModule.setSimulatedLocation(udid, body));
+      currentSession.geoLocation = set;
+      return sendJSON(res, { value: null });
+    }
+    if (method === 'DELETE' && key === 'location') {
+      const udid = await requireSimulatorUdid(currentSession);
+      await simctlCall(simctlModule.clearSimulatedLocation(udid));
+      currentSession.geoLocation = null;
+      return sendJSON(res, { value: null });
+    }
+    if (method === 'GET' && key === 'location') {
+      return sendJSON(res, {
+        value: currentSession.geoLocation || { latitude: null, longitude: null },
+      });
+    }
+    // 状态栏 / 安全区 / 视口（数据来自 App device_info 上报）
+    if (method === 'GET' && key === 'appium/device/system_bars') {
+      const info = await appSend('device_info', {}, 10);
+      return sendJSON(res, {
+        value: {
+          statusBar: { height: number(info?.statusBarHeight) },
+        },
+      });
+    }
     if (method === 'POST' && key === 'appium/app/launch') {
       return sendJSON(res, { value: null });
     }
@@ -1898,6 +2028,7 @@ export function createAppiumBridge(options = {}) {
     server,
     get session() { return session; },
     handleRequest,
+    pushAppLog,
     close() {
       return (async () => {
         clearInterval(idleTimer);
@@ -1980,6 +2111,10 @@ async function main() {
       } else if (message.type === 'log') {
         const levels = ['debug', 'info', 'warn', 'error'];
         console.log(`[app-log][${levels[message.level] ?? message.level}] ${message.message}`);
+        bridge.pushAppLog({
+          level: levels[message.level] ?? String(message.level ?? 'info'),
+          message: message.message,
+        });
       }
     });
     ws.on('close', () => {

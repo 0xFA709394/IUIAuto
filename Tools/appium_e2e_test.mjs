@@ -221,6 +221,26 @@ async function main() {
         outputAfterAlert?.json?.value ?? '');
       const noAlert = await request('GET', `/session/${sessionId}/appium/alert/text`);
       check('弹窗关闭后返回 no such alert', noAlert.status === 404);
+
+      // ---- mobile: getAlertButtons / selectAlertButton（再弹一次选「取消」）----
+      const reAlert = await request('POST', `/session/${sessionId}/element/${alertButton}/click`);
+      if (reAlert.status === 200) {
+        await sleep(400);
+        const buttons = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getAlertButtons', args: [] });
+        check('mobile: getAlertButtons', buttons.status === 200 &&
+          Array.isArray(buttons.json.value) && buttons.json.value.includes('取消') &&
+          buttons.json.value.includes('确定'), JSON.stringify(buttons.json.value));
+        const select = await request('POST', `/session/${sessionId}/execute/sync`, {
+          script: 'mobile: selectAlertButton', args: [{ buttonLabel: '取消' }],
+        });
+        check('mobile: selectAlertButton(取消)', select.status === 200 &&
+          select.json.value?.clicked === '取消', JSON.stringify(select.json?.value));
+        await sleep(500);
+        const closedCheck = await request('GET', `/session/${sessionId}/appium/alert/text`);
+        check('取消后弹窗关闭', closedCheck.status === 404);
+      } else {
+        check('mobile: getAlertButtons', false, '弹窗按钮不可用');
+      }
     }
 
     const screenshot = await request('GET', `/session/${sessionId}/screenshot`);
@@ -325,6 +345,25 @@ async function main() {
     const events = await request('GET', `/session/${sessionId}/appium/events`);
     check('Appium events API', events.status === 200 &&
       (events.json.value?.events?.sessionStarted?.length ?? 0) >= 1);
+
+    // ---- 日志 / 位置 / 状态栏 ----
+    const logTypes = await request('GET', `/session/${sessionId}/log/types`);
+    check('getLogs log/types', logTypes.status === 200 && logTypes.json.value.includes('syslog'));
+    const logs = await request('POST', `/session/${sessionId}/log`, { type: 'syslog' });
+    check('getLogs syslog 非空（App 流式日志）', logs.status === 200 && logs.json.value.length > 0,
+      `${logs.json.value?.length ?? 0} 条`);
+    const sysBars = await request('GET', `/session/${sessionId}/appium/device/system_bars`);
+    check('system_bars', sysBars.status === 200 && sysBars.json.value.statusBar.height > 0,
+      JSON.stringify(sysBars.json.value));
+    const viewport = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: viewportRect', args: [] });
+    check('mobile: viewportRect', viewport.status === 200 && viewport.json.value.height > 0,
+      JSON.stringify(viewport.json.value));
+    const geoSet = await request('POST', `/session/${sessionId}/location`, { latitude: 31.2304, longitude: 121.4737 });
+    const geoGet = await request('GET', `/session/${sessionId}/location`);
+    check('地理位置 set/get', geoSet.status === 200 && geoGet.json.value.latitude === 31.2304,
+      JSON.stringify(geoGet.json.value));
+    const geoClear = await request('DELETE', `/session/${sessionId}/location`);
+    check('地理位置 clear', geoClear.status === 200);
 
     // ---- 权限 / App 字符串 / 剪贴板 ----
     // 权限变更可能杀掉运行中的 App：显式带 bundleId，桥会自动等重连

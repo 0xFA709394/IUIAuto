@@ -112,6 +112,13 @@ appWss.on('connection', (ws) => {
       broadcast({ type: 'app_state', connected: true, hello: msg });
     } else if (msg.type === 'log') {
       broadcast({ type: 'app_log', level: msg.level, message: msg.message });
+      if (appiumBridge) {
+        const levels = ['debug', 'info', 'warn', 'error'];
+        appiumBridge.pushAppLog({
+          level: levels[msg.level] ?? String(msg.level ?? 'info'),
+          message: msg.message,
+        });
+      }
     }
   });
 });

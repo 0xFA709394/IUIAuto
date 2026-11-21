@@ -169,6 +169,26 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
     return getReduceTransparency(udid);
   }
 
+  // ---- 模拟地理位置（Appium setGeoLocation；simctl location set/clear）----
+
+  async function setSimulatedLocation(udid, { latitude, longitude }) {
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      throw fail('invalid', 'latitude/longitude 必须为数值');
+    }
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      throw fail('invalid', `坐标越界: lat=${lat}, lon=${lon}`);
+    }
+    await simctl(['location', udid, 'set', `${lat},${lon}`], 20);
+    return { latitude: lat, longitude: lon };
+  }
+
+  async function clearSimulatedLocation(udid) {
+    await simctl(['location', udid, 'clear'], 20);
+    return true;
+  }
+
   // ---- 权限（Appium mobile: setPermission / resetPermission，服务名与 simctl/XCUITest 一致）----
 
   const PRIVACY_SERVICES = new Set([
@@ -389,6 +409,8 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
     setAppearance,
     getReduceTransparency,
     setReduceTransparency,
+    setSimulatedLocation,
+    clearSimulatedLocation,
     grantService,
     revokeService,
     resetService,

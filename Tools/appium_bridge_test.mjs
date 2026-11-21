@@ -149,6 +149,8 @@ function createFakeApp(deviceModel = 'arm64') {
           return { ok: true, data: { text: isLabel ? `Count: ${state.counter}` : state.text } };
         }
         if (elementAction === 'get_rect') {
+          const list = elementsFor(params.value);
+          if (list.length > 0) return { ok: true, data: { ...list[0].rect } };
           return { ok: true, data: { x: 10, y: 20, width: 100, height: 40 } };
         }
         if (elementAction === 'get_attribute') {
@@ -186,6 +188,7 @@ function createFakeApp(deviceModel = 'arm64') {
           name: 'iPhone 17 Pro', systemVersion: '26.5', bundleId: 'com.iuiauto.example',
           appVersion: '1.0', deviceModel, locale: 'en_CN', language: 'zh-Hans-CN',
           windowSize: { width: 402, height: 874 }, screen: { width: 402, height: 874, scale: 3 },
+          statusBarHeight: 59, safeAreaInsets: { top: 59, left: 0, bottom: 34, right: 0 },
           time: '2026-11-07T15:00:00Z', batteryLevel: -1, batteryState: 'unknown',
         } };
       case 'orientation':
@@ -201,7 +204,16 @@ function createFakeApp(deviceModel = 'arm64') {
       case 'alert': {
         if (!state.alertVisible) return { ok: false, error: 'no such alert' };
         if (params.action === 'accept' || params.action === 'dismiss') state.alertVisible = false;
-        return { ok: true, data: { title: '提示', message: '弹窗内容', text: '弹窗内容', buttons: ['OK'] } };
+        if (params.action === 'tap_button') {
+          const buttons = ['取消', '确定'];
+          if (!buttons.includes(params.title)) {
+            return { ok: false, error: `alert 没有按钮: ${params.title}（可选: ${buttons.join(', ')}）` };
+          }
+          state.alertVisible = false;
+          state.lastClickedAlertButton = params.title;
+          return { ok: true, data: { title: '提示', message: '弹窗内容', text: '弹窗内容', clickedButton: params.title, buttons } };
+        }
+        return { ok: true, data: { title: '提示', message: '弹窗内容', text: '弹窗内容', buttons: ['取消', '确定'] } };
       }
       case 'app_state':
         return { ok: true, data: { state: 4, stateText: 'active', bundleId: 'com.iuiauto.example' } };
@@ -238,6 +250,9 @@ function createFakeApp(deviceModel = 'arm64') {
       case 'dismiss_keyboard':
       case 'open_url':
         return { ok: true, data: {} };
+      case 'type_text':
+        state.text += params.text || '';
+        return { ok: true, data: { typed: (params.text || '').length } };
       default:
         return { ok: false, error: 'unknown action: ' + action };
     }
@@ -399,6 +414,7 @@ function createFakeSimctl() {
       ] } });
     }
     if (sub === 'privacy') return '';
+    if (sub === 'location') return '';
     if (sub === 'get_app_container') return `${rest[2] === 'app' ? appBundle : container}\n`;
     if (sub === 'ui') {
       if (rest[1] === 'appearance') {
@@ -1089,6 +1105,100 @@ test('W3C computedlabel / computedrole element endpoints', async () => {
   r = await request('GET', `/session/${sessionId}/element/${buttonId}/computedrole`);
   assert.equal(r.status, 200);
   assert.equal(r.json.value, 'XCUIElementTypeButton');
+});
+
+test('Appium getLogs (syslog buffer, incremental)', async () => {
+  const types = await request('GET', `/session/${sessionId}/log/types`);
+  assert.deepEqual(types.json.value, ['syslog']);
+  bridge.pushAppLog({ level: 'info', message: '第一条日志' });
+  bridge.pushAppLog({ level: 'warn', message: '第二条日志' });
+  let r = await request('POST', `/session/${sessionId}/log`, { type: 'syslog' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.length, 2);
+  assert.equal(r.json.value[0].message, '第一条日志');
+  assert.match(r.json.value[0].timestamp, /^\d{4}-\d{2}-\d{2}T/);
+  // Appium 语义：增量返回，第二次为空
+  r = await request('POST', `/session/${sessionId}/log`, { type: 'syslog' });
+  assert.deepEqual(r.json.value, []);
+  r = await request('POST', `/session/${sessionId}/log`, { type: 'logcat' });
+  assert.equal(r.status, 500);
+  assert.equal(r.json.value.error, 'unsupported operation');
+});
+
+test('geo location endpoints (simctl location)', async () => {
+  let r = await request('POST', `/session/${sessionId}/location`, { latitude: 31.2304, longitude: 121.4737 });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`location ${FAKE_UDID} set 31.2304,121.4737`));
+  r = await request('GET', `/session/${sessionId}/location`);
+  assert.deepEqual(r.json.value, { latitude: 31.2304, longitude: 121.4737 });
+  // 越界坐标 → 400
+  r = await request('POST', `/session/${sessionId}/location`, { latitude: 999, longitude: 0 });
+  assert.equal(r.status, 400);
+  r = await request('DELETE', `/session/${sessionId}/location`);
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`location ${FAKE_UDID} clear`));
+  r = await request('GET', `/session/${sessionId}/location`);
+  assert.deepEqual(r.json.value, { latitude: null, longitude: null });
+});
+
+test('system_bars / viewportRect / window size', async () => {
+  let r = await request('GET', `/session/${sessionId}/appium/device/system_bars`);
+  assert.deepEqual(r.json.value, { statusBar: { height: 59 } });
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: viewportRect', args: [] });
+  assert.deepEqual(r.json.value, { left: 0, top: 59, width: 402, height: 874 - 59 - 34 });
+  r = await request('GET', `/session/${sessionId}/window/size`);
+  assert.deepEqual(r.json.value, { width: 402, height: 874 });
+});
+
+test('mobile: openURL / type / swipeFromElementToElement', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: openURL', args: [{ url: 'iuiauto://demo' }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(fake.state.calls.some((c) => c.action === 'open_url' && c.params.url === 'iuiauto://demo'));
+  const textBefore = fake.state.text;
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: type', args: [{ text: 'typing' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.text, textBefore + 'typing');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: swipeFromElementToElement',
+    args: [{ startElement: { ELEMENT: buttonId }, endElement: { ELEMENT: labelId } }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.lastGesture.action, 'swipe');
+  assert.equal(fake.state.lastGesture.fromX, 60);   // button rect 10,20,100,40 中心
+  assert.equal(fake.state.lastGesture.toX, 110);    // label rect 10,80,200,20 中心
+});
+
+test('mobile: getAlertButtons / selectAlertButton', async () => {
+  fake.state.alertVisible = true;
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getAlertButtons', args: [] });
+  assert.deepEqual(r.json.value, ['取消', '确定']);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectAlertButton', args: [{ buttonLabel: '取消' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.clicked, '取消');
+  assert.equal(fake.state.lastClickedAlertButton, '取消');
+  assert.equal(fake.state.alertVisible, false);
+  // 不存在的按钮 → 500 + 明确报错
+  fake.state.alertVisible = true;
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectAlertButton', args: [{ buttonLabel: '不存在的' }],
+  });
+  assert.equal(r.status, 500);
+  assert.match(r.json.value.message, /没有按钮/);
+  fake.state.alertVisible = false;
+});
+
+test('appium settings: snapshotMaxDepth passes to page_source', async () => {
+  await request('POST', `/session/${sessionId}/appium/settings`, { settings: { snapshotMaxDepth: 4 } });
+  await request('GET', `/session/${sessionId}/source`);
+  const lastCall = [...fake.state.calls].reverse().find((c) => c.action === 'page_source');
+  assert.equal(lastCall.params.maxDepth, 4);
+  await request('POST', `/session/${sessionId}/appium/settings`, { settings: { snapshotMaxDepth: 0 } });
 });
 
 test('mobile: getAppStrings reads bundle Localizable.strings', async () => {

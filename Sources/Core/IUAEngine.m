@@ -1259,13 +1259,25 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
             }];
             return;
         }
-        if (![action isEqualToString:@"accept"] && ![action isEqualToString:@"dismiss"]) {
+        if (![action isEqualToString:@"accept"] && ![action isEqualToString:@"dismiss"]
+            && ![action isEqualToString:@"tap_button"]) {
             finish(NO, nil, [NSString stringWithFormat:@"unknown alert action: %@", action]);
             return;
         }
 
         UIAlertAction *target = nil;
-        if ([action isEqualToString:@"accept"]) {
+        if ([action isEqualToString:@"tap_button"]) {
+            // 按按钮标题点击（Appium mobile: selectAlertButton 的数据面）
+            NSString *title = [cmd stringParam:@"title"] ?: @"";
+            for (UIAlertAction *item in alert.actions) {
+                if ([item.title isEqualToString:title]) { target = item; break; }
+            }
+            if (!target) {
+                finish(NO, nil, [NSString stringWithFormat:@"alert 没有按钮: %@（可选: %@）",
+                                 title, [alert.actions valueForKeyPath:@"title"]]);
+                return;
+            }
+        } else if ([action isEqualToString:@"accept"]) {
             for (UIAlertAction *item in alert.actions) {
                 if (item.style == UIAlertActionStyleDefault) { target = item; break; }
             }

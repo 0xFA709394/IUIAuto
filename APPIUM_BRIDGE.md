@@ -236,9 +236,13 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | GET/POST | `/session/:id/alert/text` | W3C 标准弹窗文本/设置文本 |
 | POST | `/session/:id/appium/alert/accept|dismiss` | Appium 别名（同上） |
 | GET/POST | `/session/:id/appium/alert/text` | Appium 别名（同上） |
-| GET/POST | `/session/:id/appium/settings` | Appium settings（`screenshotQuality` 0/1/2 对窗口/元素截图实时生效） |
+| GET/POST | `/session/:id/appium/settings` | Appium settings（`screenshotQuality` 0/1/2 对窗口/元素截图实时生效；`snapshotMaxDepth` 限制 page_source 层级） |
 | GET/POST | `/session/:id/appium/events` | Appium Events API（事件名→时间戳数组；POST 按 `events` 名称过滤） |
 | GET | `/events` | 服务器级事件（serverStarted / sessionRequested/Started/Deleted / commandError / unexpectedShutdown） |
+| GET | `/session/:id/log/types` | `['syslog']` |
+| POST | `/session/:id/log` | Appium getLogs：App 流式日志增量返回（server 侧需把 App 的 log 消息转发给 `bridge.pushAppLog`；独立桥与 GUI 已内置） |
+| GET/POST/DELETE | `/session/:id/location` | 模拟地理位置（宿主 `simctl location set/clear`，仅模拟器；GET 返回最近一次设置） |
+| GET | `/session/:id/appium/device/system_bars` | 状态栏高度（App device_info 上报） |
 | POST | `/session/:id/appium/performance_data` | App 内性能单点采样 |
 
 ---
@@ -289,6 +293,10 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | `mobile: compareImages` | `firstImage`（基线 PNG base64）、`options.threshold`（0~1 相似度阈值自动换算为差异百分比，>=1 视为百分比）；返回 `{pass, diffPercent, …}`（App images 插件同名命令） |
 | `mobile: hideKeyboard` | `key?`（给 key 时用按键收起，如 `return`） |
 | `mobile: keys` | `keys: [...]`（逐键输入，支持 `\uE00x` 特殊键） |
+| `mobile: openURL` / `mobile: type` | `url` / `text`（type 对焦点元素输入） |
+| `mobile: getAlertButtons` / `selectAlertButton` | 弹窗按钮数组 / `buttonLabel` 按标题点击指定按钮（App 内 tapView 派发） |
+| `mobile: viewportRect` | `{left, top, width, height}`（safeAreaInsets + 状态栏计算） |
+| `mobile: swipeFromElementToElement` | `startElement`、`endElement` 句柄（中心点连线滑动） |
 | `mobile: shake` | — |
 
 **明确不支持**（进程内 Agent 的边界）：
