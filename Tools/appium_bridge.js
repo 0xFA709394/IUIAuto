@@ -43,7 +43,7 @@ import { createSimctl, looksLikeSimulatorModel } from './iua_simctl.js';
 const DEFAULT_BRIDGE_PORT = +(process.env.BRIDGE_PORT || 4723);
 const DEFAULT_APP_PORT = +(process.env.APP_PORT || 9800);
 const DEFAULT_BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1';
-const AGENT_VERSION = '0.9.0';
+const AGENT_VERSION = '1.1.0';
 
 const SUPPORTED_LOCATORS = new Set([
   'accessibility id', 'id', 'identifier', 'name', 'label', 'text',
@@ -450,10 +450,26 @@ export function createAppiumBridge(options = {}) {
         const bundleId = String(options.bundleId || options.appId || currentBundleId);
         if (!bundleId) throw wdError('invalid argument', '缺少 bundleId/appId', 400);
         // 真机上激活"当前 App"：App 本就在前台运行，视为成功
-        if (!isSimulatorSession(currentSession) && bundleId === currentBundleId) return true;
+        if (!isSimulatorSession(currentSession) && bundleId === currentBundleId) {
+          // 无 launch 参数时保持原 no-op 语义；带参数则真机无法注入，报不支持
+          const hasLaunchOptions = options.arguments?.length || options.environment ||
+            options.terminateRunningProcess;
+          if (!hasLaunchOptions) return true;
+          throw wdError('unsupported operation',
+            '真机不支持 arguments/environment/terminateRunningProcess 启动选项', 500);
+        }
         const udid = await requireSimulatorUdid(currentSession);
-        const { pid } = await simctlCall(simctlModule.launchApp(udid, bundleId));
+        const { pid } = await simctlCall(simctlModule.launchApp(udid, bundleId, {
+          arguments: options.arguments,
+          environment: options.environment,
+          terminateFirst: options.terminateRunningProcess === true,
+        }));
         log(`activateApp ${bundleId}: pid=${pid ?? '?'}`);
+        // 当前 App 被重启（--terminate-running-process 或冷启动）会断开 WS：等重连
+        if (bundleId === currentBundleId) {
+          await waitForAppDrop(2000);
+          await waitForApp(15000);
+        }
         return true;
       }
       case 'background': {
@@ -541,6 +557,34 @@ export function createAppiumBridge(options = {}) {
         const udid = await requireSimulatorUdid(currentSession);
         const value = await simctlCall(simctlModule.getAppearance(udid));
         return { style: value };
+      }
+      case 'setStatusBars': {
+        const udid = await requireSimulatorUdid(currentSession);
+        return simctlCall(simctlModule.setStatusBars(udid, options));
+      }
+      case 'resetStatusBar': {
+        const udid = await requireSimulatorUdid(currentSession);
+        return simctlCall(simctlModule.resetStatusBar(udid));
+      }
+      case 'getStatusBars': {
+        const udid = await requireSimulatorUdid(currentSession);
+        return simctlCall(simctlModule.getStatusBars(udid));
+      }
+      case 'setGeoLocation': {
+        const udid = await requireSimulatorUdid(currentSession);
+        const set = await simctlCall(simctlModule.setSimulatedLocation(udid, {
+          latitude: options.latitude ?? options.lat,
+          longitude: options.longitude ?? options.lon,
+        }));
+        currentSession.geoLocation = set;
+        return null;
+      }
+      case 'getGeoLocation': {
+        return currentSession.geoLocation || { latitude: null, longitude: null };
+      }
+      case 'addMedia': {
+        const udid = await requireSimulatorUdid(currentSession);
+        return simctlCall(simctlModule.addMedia(udid, options.files ?? options.media));
       }
       case 'setReduceTransparency': {
         const udid = await requireSimulatorUdid(currentSession);
@@ -1319,6 +1363,12 @@ export function createAppiumBridge(options = {}) {
         return elementHandle(id);
       }
       case 'source': {
+        // XCUITest 语义：format=xml（默认）/json
+        const format = String(options.format || 'xml').toLowerCase();
+        if (format === 'json') {
+          const tree = await appSend('view_tree', snapshotMaxDepthParams(currentSession), 30);
+          return JSON.stringify(tree);
+        }
         const data = await appSend('page_source', snapshotMaxDepthParams(currentSession), 30);
         return data?.source ?? '';
       }
@@ -1357,6 +1407,97 @@ export function createAppiumBridge(options = {}) {
       }
       case 'getreducetransparency': {
         return appManagement(currentSession, 'getReduceTransparency', options);
+      }
+      case 'launchapp': {
+        // Appium 语义：重启/启动 App（可带启动参数与环境变量）
+        await appManagement(currentSession, 'activate', {
+          bundleId: options.bundleId ?? options.appId ?? currentSession.capabilities['appium:bundleId'],
+          arguments: options.arguments,
+          environment: options.environment,
+          terminateRunningProcess: true,
+        });
+        return true;
+      }
+      case 'setstatusbars': {
+        return appManagement(currentSession, 'setStatusBars', options);
+      }
+      case 'resetstatusbar': {
+        return appManagement(currentSession, 'resetStatusBar', options);
+      }
+      case 'getstatusbars': {
+        return appManagement(currentSession, 'getStatusBars', options);
+      }
+      case 'setgeolocation': {
+        return appManagement(currentSession, 'setGeoLocation', options);
+      }
+      case 'getgeolocation': {
+        return appManagement(currentSession, 'getGeoLocation', options);
+      }
+      case 'selectpickerwheelvalue': {
+        const record = elementRecord();
+        if (!record) throw wdError('invalid argument', '缺少 picker wheel 元素句柄', 400);
+        const order = String(options.order || 'next').toLowerCase();
+        if (!['next', 'previous', 'first'].includes(order)) {
+          throw wdError('invalid argument', "order 必须为 next/previous/first", 400);
+        }
+        // wheel 可能不在视口内（藏在滚动容器中）：先滚到可见，再确保"完整可见"
+        await elementOp(record, 'scroll_to').catch(() => {});
+        const deviceInfo = await appSend('device_info', {}, 10);
+        const winW = number(deviceInfo?.windowSize?.width, 375);
+        const winH = number(deviceInfo?.windowSize?.height, 812);
+        for (let i = 0; i < 8; i++) {
+          const check = await elementOp(record, 'get_rect');
+          const fullyVisible = check.height > 0 && check.y >= 0 &&
+            check.y + check.height <= winH - 5;
+          if (fullyVisible) break;
+          // picker 在屏幕下方 → 从屏幕中心向上滑把内容带上来；在上方 → 反向
+          const fromX = winW / 2;
+          const fromY = winH / 2;
+          const dir = check.y + check.height / 2 > winH / 2 ? -1 : 1;
+          await appSend('swipe', {
+            fromX, fromY,
+            toX: fromX, toY: Math.min(Math.max(fromY + dir * 260, 10), winH - 10),
+            duration: 0.3,
+          }, 20);
+          await sleep(300);
+        }
+        const offset = Math.min(Math.max(number(options.offset, 0.2), 0.01), 1);
+        const rect = await elementRect(record);
+        const fromX = rect.x + rect.width / 2;
+        const fromY = rect.y + rect.height / 2;
+        const step = Math.max(rect.height * offset, 10);
+        // next：选择下一项 → wheel 内容向上滚（手指向下滑）；previous/first 反向
+        const swipe = async (dir) => {
+          const toY = Math.min(Math.max(
+            fromY + (dir === 'next' ? step : -step), 10), winH - 10);
+          await appSend('swipe', {
+            fromX, fromY, toX: fromX, toY,
+            duration: 0.25,
+          }, 20);
+          await sleep(350); // 让 didSelectRow 联动与惯性停止
+        };
+        if (order === 'first') {
+          for (let i = 0; i < 12; i++) await swipe('previous');
+        } else {
+          await swipe(order);
+        }
+        const label = await appSend('element_action', {
+          using: record.using, value: record.value, index: record.index,
+          action: 'get_attributes', ...snapshotMaxDepthParams(currentSession),
+        }, 25);
+        return { order, ...(label ? { attributes: label } : {}) };
+      }
+      case 'addmedia': {
+        return appManagement(currentSession, 'addMedia', options);
+      }
+      case 'activeappinfo': {
+        const info = await appSend('device_info', {}, 10);
+        return {
+          bundleId: info?.bundleId ?? '',
+          name: info?.appName ?? '',
+          appVersion: info?.appVersion ?? '',
+          processArguments: { args: [], env: {} },
+        };
       }
       case 'openurl': {
         const url = String(options.url || '');
@@ -1681,6 +1822,15 @@ export function createAppiumBridge(options = {}) {
     if (method === 'GET' && key === 'window') {
       return sendJSON(res, { value: 'main' });
     }
+    // W3C 补齐：窗口位置（固定 0,0）与最大化（无操作，返回当前尺寸）
+    if (method === 'GET' && key === 'window/position') {
+      return sendJSON(res, { value: { x: 0, y: 0 } });
+    }
+    if (method === 'POST' && key === 'window/maximize') {
+      const info = await appSend('device_info', {}, 10);
+      const size = info?.windowSize || { width: 375, height: 812 };
+      return sendJSON(res, { value: { width: number(size.width), height: number(size.height) } });
+    }
     if (method === 'POST' && key === 'window') {
       return sendJSON(res, { value: null });
     }
@@ -1722,6 +1872,12 @@ export function createAppiumBridge(options = {}) {
     if (method === 'POST' && (key === 'execute/sync' || key === 'execute/async')) {
       const body = await readJSON(req);
       const result = await handleMobileCommand(currentSession, body.script, body.args || []);
+      return sendJSON(res, { value: result });
+    }
+    // Appium images 插件端点对齐（同 mobile: compareImages）
+    if (method === 'POST' && key === 'appium/compare_images') {
+      const body = await readJSON(req);
+      const result = await handleMobileCommand(currentSession, 'mobile: compareImages', [body]);
       return sendJSON(res, { value: result });
     }
 

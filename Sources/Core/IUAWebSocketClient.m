@@ -25,6 +25,7 @@ SOFTWARE.
 #import "IUAWebSocketClient.h"
 #import "IUALogger.h"
 #import "IUAConfiguration.h"
+#import <math.h>
 
 typedef NS_ENUM(NSUInteger, IUAWSState) {
     IUAWSStateIdle = 0,
@@ -294,6 +295,32 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
     [self.delegate webSocket:self didReceiveJSON:(NSDictionary *)json];
 }
 
+/// 递归清洗响应数字：NaN/INF → 0。
+/// 视图树/元素属性在布局未稳定时可能出现 NaN frame（如新加入的 UIPickerView），
+/// NSJSONSerialization 遇到非有限数字会抛异常导致 App abort。
+static id IUASanitizeJSONValue(id value) {
+    if ([value isKindOfClass:[NSNumber class]]) {
+        double d = [value doubleValue];
+        if (!isfinite(d)) return @(0);
+        return value;
+    }
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithCapacity:((NSDictionary *)value).count];
+        [(NSDictionary *)value enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+            copy[key] = IUASanitizeJSONValue(obj);
+        }];
+        return copy;
+    }
+    if ([value isKindOfClass:[NSArray class]]) {
+        NSMutableArray *copy = [NSMutableArray arrayWithCapacity:((NSArray *)value).count];
+        for (id obj in (NSArray *)value) {
+            [copy addObject:IUASanitizeJSONValue(obj)];
+        }
+        return copy;
+    }
+    return value;
+}
+
 - (BOOL)sendJSON:(NSDictionary<NSString *, id> *)json {
     __block BOOL sent = NO;
     [self performOnStateQueue:^{
@@ -301,7 +328,7 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
             return;
         }
         NSError *error = nil;
-        NSData *data = [NSJSONSerialization dataWithJSONObject:json options:0 error:&error];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:IUASanitizeJSONValue(json) options:0 error:&error];
         if (!data) {
             IUALogError(@"WS: JSON 序列化失败: %@", error.localizedDescription);
             return;

@@ -243,6 +243,8 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | POST | `/session/:id/log` | Appium getLogs：App 流式日志增量返回（server 侧需把 App 的 log 消息转发给 `bridge.pushAppLog`；独立桥与 GUI 已内置） |
 | GET/POST/DELETE | `/session/:id/location` | 模拟地理位置（宿主 `simctl location set/clear`，仅模拟器；GET 返回最近一次设置） |
 | GET | `/session/:id/appium/device/system_bars` | 状态栏高度（App device_info 上报） |
+| POST | `/session/:id/appium/compare_images` | Appium images 插件端点对齐（同 `mobile: compareImages`） |
+| GET/POST | `/session/:id/window/position` / `/window/maximize` | W3C 补齐（位置固定 0,0；maximize 返回当前尺寸） |
 | POST | `/session/:id/appium/performance_data` | App 内性能单点采样 |
 
 ---
@@ -297,6 +299,13 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | `mobile: getAlertButtons` / `selectAlertButton` | 弹窗按钮数组 / `buttonLabel` 按标题点击指定按钮（App 内 tapView 派发） |
 | `mobile: viewportRect` | `{left, top, width, height}`（safeAreaInsets + 状态栏计算） |
 | `mobile: swipeFromElementToElement` | `startElement`、`endElement` 句柄（中心点连线滑动） |
+| `mobile: launchApp` | 重启/启动 App：`arguments`（启动参数）、`environment`（SIMCTL_CHILD 注入）、`bundleId?`；当前 App 重启后自动等重连 |
+| `mobile: setStatusBars` / `resetStatusBar` | 状态栏伪造：`time/batteryLevel(0-100)/batteryState/wifiBars(0-3)/cellularBars(0-4)/dataNetwork/operatorName`（宿主 `simctl status_bar override/clear`，仅模拟器） |
+| `mobile: addMedia` | 注入照片/视频到模拟器相册：`files: [{payload(base64), ext} | {path}]`（宿主 `simctl addmedia`） |
+| `mobile: activeAppInfo` | 当前 App `{bundleId, name, appVersion}` |
+| `mobile: getStatusBars` | 读取当前状态栏覆盖（`simctl status_bar list` 解析，仅模拟器） |
+| `mobile: selectPickerWheelValue` | 选择轮换行：`element`、`order: next/previous/first`、`offset?`（自动滚到完整可见后滑动；Demo `picker.wheel` 演示面） |
+| `mobile: setGeoLocation` / `getGeoLocation` | 位置端点的命令别名（跨平台套件兼容） |
 | `mobile: shake` | — |
 
 **明确不支持**（进程内 Agent 的边界）：

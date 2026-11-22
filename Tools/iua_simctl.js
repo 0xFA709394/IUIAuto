@@ -42,9 +42,9 @@ function fail(kind, message) {
   return error;
 }
 
-async function defaultRun(args, timeoutSec = 30) {
+async function defaultRun(args, timeoutSec = 30, envOverride = null) {
   const { stdout } = await execFileAsync('xcrun', ['simctl', ...args], {
-    env: simctlEnv(),
+    env: envOverride || simctlEnv(),
     maxBuffer: 32 * 1024 * 1024,
     timeout: timeoutSec * 1000,
   });
@@ -118,8 +118,23 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
     }
   }
 
-  async function launchApp(udid, bundleId) {
-    const stdout = await simctl(['launch', udid, bundleId], 30);
+  async function launchApp(udid, bundleId, {
+    arguments: appArgs = [],
+    environment = null,
+    terminateFirst = false,
+  } = {}) {
+    const args = ['launch'];
+    if (terminateFirst) args.push('--terminate-running-process');
+    args.push(udid, bundleId);
+    for (const arg of appArgs) args.push(String(arg));
+    // SIMCTL_CHILD_<VAR> 前缀的环境变量会传递给被启动的 App
+    const env = simctlEnv();
+    if (environment && typeof environment === 'object') {
+      for (const [key, value] of Object.entries(environment)) {
+        env[`SIMCTL_CHILD_${key}`] = String(value);
+      }
+    }
+    const stdout = await run(args, 30, env);
     const pid = Number((String(stdout).match(/(\d+)\s*$/) || [])[1]) || null;
     return { pid };
   }
@@ -187,6 +202,114 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
   async function clearSimulatedLocation(udid) {
     await simctl(['location', udid, 'clear'], 20);
     return true;
+  }
+
+  // ---- 状态栏伪造（Appium mobile: setStatusBars / resetStatusBar）----
+
+  const DATA_NETWORKS = new Set(['hide', 'wifi', '3g', '4g', 'lte', 'lte-a', 'lte+', '5g', '5g+', '5g-uwb', '5g-uc']);
+
+  /** Appium options → simctl status_bar override flags；无合法选项报 invalid */
+  function statusBarOverrideArgs(options = {}) {
+    const flags = [];
+    const push = (flag, value) => flags.push(flag, String(value));
+    if (options.time !== undefined) push('--time', options.time);
+    if (options.dataNetwork !== undefined) {
+      const net = String(options.dataNetwork).toLowerCase();
+      if (!DATA_NETWORKS.has(net)) throw fail('invalid', `dataNetwork 必须为: ${[...DATA_NETWORKS].join(' / ')}`);
+      push('--dataNetwork', net);
+    }
+    if (options.wifiBars !== undefined) {
+      const bars = Math.round(Number(options.wifiBars));
+      if (!Number.isFinite(bars) || bars < 0 || bars > 3) throw fail('invalid', 'wifiBars 必须 0-3');
+      push('--wifiBars', bars);
+    }
+    if (options.cellularBars !== undefined) {
+      const bars = Math.round(Number(options.cellularBars));
+      if (!Number.isFinite(bars) || bars < 0 || bars > 4) throw fail('invalid', 'cellularBars 必须 0-4');
+      push('--cellularBars', bars);
+    }
+    if (options.operatorName !== undefined) push('--operatorName', options.operatorName);
+    if (options.batteryState !== undefined) {
+      const state = String(options.batteryState).toLowerCase();
+      if (!['charging', 'charged', 'discharging'].includes(state)) {
+        throw fail('invalid', "batteryState 必须为 charging/charged/discharging");
+      }
+      push('--batteryState', state);
+    }
+    if (options.batteryLevel !== undefined) {
+      const level = Math.round(Number(options.batteryLevel));
+      if (!Number.isFinite(level) || level < 0 || level > 100) throw fail('invalid', 'batteryLevel 必须 0-100');
+      push('--batteryLevel', level);
+    }
+    if (flags.length === 0) throw fail('invalid', '至少需要一个状态栏选项（time/batteryLevel/wifiBars/...）');
+    return flags;
+  }
+
+  async function setStatusBars(udid, options) {
+    await simctl(['status_bar', udid, 'override', ...statusBarOverrideArgs(options)], 20);
+    return { applied: true };
+  }
+
+  async function resetStatusBar(udid) {
+    await simctl(['status_bar', udid, 'clear'], 20);
+    return { applied: false };
+  }
+
+  /** simctl status_bar list（人类可读文本）→ {overrides:{...}}；无覆盖返回空对象 */
+  async function getStatusBars(udid) {
+    const stdout = String(await simctl(['status_bar', udid, 'list'], 20));
+    const overrides = {};
+    const grab = (re) => (stdout.match(re) || [])[1];
+    const time = grab(/^\s*Time:\s*(.+)$/m);
+    if (time) overrides.time = time.trim();
+    const batteryLevel = grab(/Battery Level:\s*(\d+)/);
+    if (batteryLevel) overrides.batteryLevel = Number(batteryLevel);
+    const batteryState = grab(/Battery State:\s*(\d+)/);
+    if (batteryState) overrides.batteryState = batteryState;
+    const dataNetwork = grab(/^\s*Data Network:\s*(\S+)$/m);
+    if (dataNetwork) overrides.dataNetwork = dataNetwork.trim();
+    const wifiBars = grab(/(?:Wi-?Fi|WiFi)\s*Bars:\s*(\d+)/i);
+    if (wifiBars) overrides.wifiBars = Number(wifiBars);
+    const cellularBars = grab(/Cellular\s*Bars:\s*(\d+)/i);
+    if (cellularBars) overrides.cellularBars = Number(cellularBars);
+    const operatorName = grab(/^\s*Operator Name:\s*(.+)$/m);
+    if (operatorName) overrides.operatorName = operatorName.trim();
+    return { overrides };
+  }
+
+  // ---- 媒体注入（Appium mobile: addMedia；simctl addmedia）----
+
+  async function addMedia(udid, files) {
+    const list = Array.isArray(files) ? files : [files];
+    if (list.length === 0 || list.some((f) => !f || typeof f !== 'object')) {
+      throw fail('invalid', 'files 必须为非空数组，元素含 payload(base64) 或 path');
+    }
+    const paths = [];
+    const tempFiles = [];
+    try {
+      for (const [index, file] of list.entries()) {
+        if (file.payload) {
+          const ext = String(file.ext || file.extension || 'png').replace(/^\./, '');
+          const path = join(tmpdir(), `iua-media-${randomUUID()}.${ext}`);
+          const data = Buffer.from(String(file.payload), 'base64');
+          if (data.length === 0) throw fail('invalid', `第 ${index + 1} 个文件的 payload 解码为空`);
+          writeFileSync(path, data);
+          tempFiles.push(path);
+          paths.push(path);
+        } else if (file.path) {
+          if (!isAbsolute(file.path) || !existsSync(file.path)) {
+            throw fail('not-found', `媒体文件不存在: ${file.path}`);
+          }
+          paths.push(file.path);
+        } else {
+          throw fail('invalid', `第 ${index + 1} 个文件缺少 payload 或 path`);
+        }
+      }
+      await simctl(['addmedia', udid, ...paths], 60);
+      return { added: paths.length };
+    } finally {
+      for (const path of tempFiles) rmSync(path, { force: true });
+    }
   }
 
   // ---- 权限（Appium mobile: setPermission / resetPermission，服务名与 simctl/XCUITest 一致）----
@@ -411,6 +534,10 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
     setReduceTransparency,
     setSimulatedLocation,
     clearSimulatedLocation,
+    setStatusBars,
+    resetStatusBar,
+    getStatusBars,
+    addMedia,
     grantService,
     revokeService,
     resetService,

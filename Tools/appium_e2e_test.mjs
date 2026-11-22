@@ -317,6 +317,55 @@ async function main() {
     // 恢复默认，避免后续 compareImages 基线与 App 内截图尺寸不一致
     await request('POST', `/session/${sessionId}/appium/settings`, { settings: { screenshotQuality: 2 } });
 
+    // ---- source JSON / getStatusBars / compare_images 端点 / geo 别名 / picker ----
+    const sourceJson = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: source', args: [{ format: 'json' }],
+    });
+    const jsonTree = (() => { try { return JSON.parse(sourceJson.json.value); } catch { return null; } })();
+    check('mobile: source format=json', sourceJson.status === 200 && !!jsonTree?.windows,
+      `${sourceJson.json.value?.length ?? 0} 字节`);
+
+    const barsSet = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: setStatusBars', args: [{ time: '9:41', batteryLevel: 90 }],
+    });
+    const barsGet = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getStatusBars', args: [] });
+    check('mobile: getStatusBars', barsSet.status === 200 && barsGet.status === 200 &&
+      barsGet.json.value?.overrides?.time === '09:41', JSON.stringify(barsGet.json.value));
+    await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: resetStatusBar', args: [] });
+
+    const cmpEndpoint = await request('POST', `/session/${sessionId}/appium/compare_images`, {
+      firstImage: (await request('GET', `/session/${sessionId}/screenshot`)).json.value,
+    });
+    check('POST /appium/compare_images 端点', cmpEndpoint.status === 200 && cmpEndpoint.json.value.pass === true);
+
+    const geoAliasSet = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: setGeoLocation', args: [{ latitude: 31.2304, longitude: 121.4737 }],
+    });
+    const geoAliasGet = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getGeoLocation', args: [] });
+    check('mobile: set/getGeoLocation 别名', geoAliasSet.status === 200 && geoAliasGet.json.value?.latitude === 31.2304,
+      JSON.stringify(geoAliasGet.json.value));
+
+    const picker = await find('accessibility id', 'picker.wheel');
+    if (picker) {
+      // 先把轮滚到顶部（first），再 next 一步，label 应变为 Banana
+      await request('POST', `/session/${sessionId}/execute/sync`, {
+        script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: picker }, order: 'first' }],
+      });
+      await sleep(400);
+      const next = await request('POST', `/session/${sessionId}/execute/sync`, {
+        script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: picker }, order: 'next' }],
+      });
+      await sleep(300);
+      const pickerLabel = await find('accessibility id', 'label.pickerValue');
+      const pickedText = pickerLabel
+        ? await request('GET', `/session/${sessionId}/element/${pickerLabel}/text`) : null;
+      check('mobile: selectPickerWheelValue 联动', next.status === 200 &&
+        !!pickedText && String(pickedText.json.value).includes('Banana'),
+        pickedText?.json?.value ?? '');
+    } else {
+      check('mobile: selectPickerWheelValue 联动', false, 'picker.wheel 不存在');
+    }
+
     // ---- mobile: scroll XCUITest 语义 / compareImages / events ----
     if (demoScroll) {
       const toBottom = await request('POST', `/session/${sessionId}/execute/sync`, {
@@ -391,6 +440,28 @@ async function main() {
     const clipGet = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getClipboard', args: [] });
     check('mobile: setClipboard/getClipboard', clipSet.status === 200 &&
       clipGet.json.value === 'appium clipboard', `${clipGet.json.value}`);
+
+    // ---- 状态栏伪造 / 媒体注入 / launchApp（第七轮）----
+    const barSet = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: setStatusBars', args: [{ time: '9:41', batteryLevel: 80, batteryState: 'charging' }],
+    });
+    check('mobile: setStatusBars', barSet.status === 200, JSON.stringify(barSet.json?.value?.error ?? ''));
+    const barReset = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: resetStatusBar', args: [] });
+    check('mobile: resetStatusBar', barReset.status === 200);
+    const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const media = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: addMedia', args: [{ files: [{ payload: tinyPng, ext: 'png' }] }],
+    });
+    check('mobile: addMedia', media.status === 200 && media.json.value?.added === 1,
+      JSON.stringify(media.json?.value));
+    const appInfo = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: activeAppInfo', args: [] });
+    check('mobile: activeAppInfo', appInfo.status === 200 && appInfo.json.value?.bundleId === BUNDLE_ID,
+      appInfo.json.value?.bundleId ?? '');
+    const relaunch = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: launchApp', args: [] });
+    check('mobile: launchApp 重启当前 App', relaunch.status === 200, JSON.stringify(relaunch.json?.value?.error ?? ''));
+    await sleep(800);
+    const afterRelaunch = await request('GET', `/session/${sessionId}/source`);
+    check('重启后仍可交互', afterRelaunch.status === 200 && String(afterRelaunch.json.value).includes('AppiumAUT'));
 
     // ---- 宿主侧设备管理（simctl）----
     const pushPayload = Buffer.from('e2e push file 你好').toString('base64');
