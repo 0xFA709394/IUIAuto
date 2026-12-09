@@ -276,6 +276,7 @@ JSON 包含完整步骤、状态和性能数据；JUnit XML 使用标准 `testsu
 | 打开链接 <url> | open-url | `打开链接 https://example.com` |
 | 弹窗 接受/关闭/文本 | alert | `弹窗 接受` |
 | ${rand-N}/${ts}/${date}/${uuid} | 内置变量 | `输入 field.x 手机${rand-11}`（运行时替换，N 最大 256） |
+| 提取变量 <名称> <定位> <属性> <正则> | extract-var | `提取变量 count label.counter text "Count: (\d+)"`；优先取第一捕获组 |
 | 设置变量 <名称> <值> | set-var | `设置变量 prefix 订单`，后续用 `${prefix}-001` 引用 |
 | 保存变量 <名称> <定位> [属性] | save-var | `保存变量 current label.counter text`，后续用 `${current}` 引用 |
 | 无障碍检查 [最大问题数] | accessibility-audit | `无障碍检查 50`（返回缺失名称、重复 id、隐藏元素和过小目标） |

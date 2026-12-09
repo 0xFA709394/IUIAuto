@@ -3,6 +3,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export function stepDescription(step = {}) {
+  if (step.type === 'extract_variable') return `提取变量 ${step.name} ${step.locator?.value ?? ''}.${step.attribute}`;
   if (step.type === 'set_variable') return `设置变量 ${step.name}`;
   if (step.type === 'variable') return `保存变量 ${step.name} ${step.locator?.value ?? ''}.${step.attribute ?? 'text'}`;
   if (step.type === 'action') return `${step.action ?? ''} ${JSON.stringify(step.params ?? {})}`;

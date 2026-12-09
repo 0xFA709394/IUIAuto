@@ -43,6 +43,7 @@ const ALIASES = {
   '滚动到': 'scrollto',
   '滚动到顶': 'scrolltop', '回到顶部': 'scrolltop', 'scrolltop': 'scrolltop', 'scroll-to-top': 'scrolltop',
   '滚动到底': 'scrollbottom', '到底部': 'scrollbottom', 'scrollbottom': 'scrollbottom', 'scroll-to-bottom': 'scrollbottom',
+  '提取变量': 'extractvar', 'extract-var': 'extractvar', 'extract-variable': 'extractvar',
   '设置变量': 'setvar', 'set-var': 'setvar', 'set-variable': 'setvar',
   '保存变量': 'savevar', 'save-var': 'savevar', 'save-variable': 'savevar',
   '无障碍检查': 'accessaudit', 'accessibility-audit': 'accessaudit', 'accessibilityaudit': 'accessaudit',
@@ -495,6 +496,17 @@ export function parseScript(text, options = {}) {
           maxIssues: isNumber(args[0]) ? Math.min(Math.max(+args[0], 1), 500) : 200,
         }, lineNo));
         break;
+      case 'extractvar': {
+        const pattern = unquoteArg(tailAfterArgs(rest, 3));
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0] || '') || !args[1] || !args[2] || !pattern) {
+          throw new Error(`第 ${lineNo} 行: 提取变量 需要 <名称> <定位> <属性> <正则>`);
+        }
+        try { new RegExp(pattern, 'u'); }
+        catch (error) { throw new Error(`第 ${lineNo} 行: 正则无效: ${error.message}`); }
+        emit({ type: 'extract_variable', name: args[0], locator: locatorFromToken(args[1]),
+               attribute: args[2], pattern, line: lineNo });
+        break;
+      }
       case 'setvar': {
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0] || '')) {
           throw new Error(`第 ${lineNo} 行: 设置变量 需要 <名称> <值>`);
@@ -754,6 +766,9 @@ export function stepsToDSL(steps) {
       case 'accessibility_audit':
         lines.push(`无障碍检查 ${s.maxIssues ?? 200}`);
         break;
+      case 'extract_variable':
+        lines.push(`提取变量 ${s.name} ${locatorToText(s.locator)} ${s.attribute} ${JSON.stringify(s.pattern ?? '')}`);
+        break;
       case 'set_variable':
         lines.push(`设置变量 ${s.name} ${s.value ?? ''}`);
         break;
@@ -854,6 +869,7 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   等待选中/等待取消选中/等待聚焦/等待失焦 <定位> [秒]
   等待文本 <定位> 包含|等于 <文本> [秒]
   等待属性 <定位> <属性> 包含|等于 <值> [秒]
+  提取变量 <名称> <定位> <属性> <正则>
   设置变量 <名称> <值>（后续用 \${名称} 引用）
   保存变量 <名称> <定位> [属性]
   无障碍检查 [最大问题数]

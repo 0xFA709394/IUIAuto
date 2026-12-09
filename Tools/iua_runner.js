@@ -73,9 +73,9 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       variables[step.name] = step.value;
       pass = true;
       detail = `${step.name}="${step.value}"`;
-    } else if (step.type === 'variable') {
+    } else if (step.type === 'variable' || step.type === 'extract_variable') {
       kind = 'variable';
-      desc = `保存变量 ${step.name} ${step.locator?.value ?? ''}.${step.attribute}`;
+      desc = `${step.type === 'extract_variable' ? '提取变量' : '保存变量'} ${step.name} ${step.locator?.value ?? ''}.${step.attribute}`;
       const locator = step.locator ?? {};
       const r = await send('find_element', {
         using: locator.using ?? 'accessibility id', value: locator.value, index: locator.index ?? 0,
@@ -95,9 +95,18 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
           detail = `属性 ${step.attribute} 不存在`;
         } else {
           const text = typeof actual === 'object' ? JSON.stringify(actual) : String(actual);
-          variables[step.name] = text;
+          let extracted = text;
+          if (step.pattern) {
+            const match = new RegExp(step.pattern, 'u').exec(text);
+            if (!match) {
+              detail = `正则未匹配: ${step.pattern}（实际 "${text}"）`;
+              continue;
+            }
+            extracted = match[1] ?? match[0];
+          }
+          variables[step.name] = extracted;
           pass = true;
-          detail = `${step.name}="${text}"`;
+          detail = `${step.name}="${extracted}"`;
         }
       }
     } else if (step.type === 'action') {

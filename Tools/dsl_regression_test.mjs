@@ -147,5 +147,22 @@ const setOutcome = await runSteps(parseScript('设置变量 prefix 订单\n剪�
 assert.equal(setOutcome.ok, true);
 assert.equal(clipboardText, '订单-001');
 assert.equal(parseScript('设置变量 empty ""')[0].value, '');
+const extract = parseScript('提取变量 count label.counter text "Count: (\\d+)"')[0];
+assert.equal(extract.type, 'extract_variable');
+assert.equal(extract.pattern, 'Count: (\\d+)');
+assert.throws(() => parseScript('提取变量 count label.counter text "("'), /正则无效/);
+let extractedText = null;
+const extractOutcome = await runSteps(parseScript('提取变量 count label.counter text "Count: (\\d+)"\n剪贴板 设置 ${count}'),
+  async (action, params) => {
+    if (action === 'find_element') return { ok: true, data: { text: 'Count: 42' } };
+    if (action === 'clipboard_set') extractedText = params.text;
+    return { ok: true, data: {} };
+  });
+assert.equal(extractOutcome.ok, true);
+assert.equal(extractedText, '42');
+const noMatchOutcome = await runSteps(parseScript('提取变量 count label.counter text "Number: (\\d+)"'),
+  async () => ({ ok: true, data: { text: 'Count: 42' } }));
+assert.equal(noMatchOutcome.ok, false);
+assert.match(noMatchOutcome.results[0].detail, /正则未匹配/);
 
-console.log('DSL 回归通过（循环/定位/等待/重试/运行时变量/性能标记/注释引号/资源上限）');
+console.log('DSL 回归通过（循环/定位/等待/重试/运行时变量/正则提取/性能标记/资源上限）');
