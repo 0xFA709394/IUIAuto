@@ -135,5 +135,17 @@ const missingOutcome = await runSteps(parseScript('剪贴板 设置 ${missing}')
 assert.equal(missingOutcome.ok, false);
 assert.equal(missingCalled, false);
 assert.match(missingOutcome.results[0].detail, /未定义变量: missing/);
+const setVariable = parseScript('设置变量 prefix "订单 001"')[0];
+assert.equal(setVariable.type, 'set_variable');
+assert.equal(setVariable.value, '订单 001');
+let clipboardText = null;
+const setOutcome = await runSteps(parseScript('设置变量 prefix 订单\n剪贴板 设置 ${prefix}-001'),
+  async (action, params) => {
+    if (action === 'clipboard_set') clipboardText = params.text;
+    return { ok: true, data: {} };
+  });
+assert.equal(setOutcome.ok, true);
+assert.equal(clipboardText, '订单-001');
+assert.equal(parseScript('设置变量 empty ""')[0].value, '');
 
 console.log('DSL 回归通过（循环/定位/等待/重试/运行时变量/性能标记/注释引号/资源上限）');

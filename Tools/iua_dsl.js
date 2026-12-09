@@ -43,6 +43,7 @@ const ALIASES = {
   '滚动到': 'scrollto',
   '滚动到顶': 'scrolltop', '回到顶部': 'scrolltop', 'scrolltop': 'scrolltop', 'scroll-to-top': 'scrolltop',
   '滚动到底': 'scrollbottom', '到底部': 'scrollbottom', 'scrollbottom': 'scrollbottom', 'scroll-to-bottom': 'scrollbottom',
+  '设置变量': 'setvar', 'set-var': 'setvar', 'set-variable': 'setvar',
   '保存变量': 'savevar', 'save-var': 'savevar', 'save-variable': 'savevar',
   '无障碍检查': 'accessaudit', 'accessibility-audit': 'accessaudit', 'accessibilityaudit': 'accessaudit',
   '断言值': 'avalue', 'assert-value': 'avalue',
@@ -494,6 +495,17 @@ export function parseScript(text, options = {}) {
           maxIssues: isNumber(args[0]) ? Math.min(Math.max(+args[0], 1), 500) : 200,
         }, lineNo));
         break;
+      case 'setvar': {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0] || '')) {
+          throw new Error(`第 ${lineNo} 行: 设置变量 需要 <名称> <值>`);
+        }
+        const value = unquoteArg(tailAfterArgs(rest, 1));
+        if (!value && !/["']\s*$/.test(rest)) {
+          throw new Error(`第 ${lineNo} 行: 设置变量 需要 <名称> <值>`);
+        }
+        emit({ type: 'set_variable', name: args[0], value, line: lineNo });
+        break;
+      }
       case 'savevar': {
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0] || '') || !args[1]) {
           throw new Error(`第 ${lineNo} 行: 保存变量 需要 <名称> <定位> [属性]`);
@@ -742,6 +754,9 @@ export function stepsToDSL(steps) {
       case 'accessibility_audit':
         lines.push(`无障碍检查 ${s.maxIssues ?? 200}`);
         break;
+      case 'set_variable':
+        lines.push(`设置变量 ${s.name} ${s.value ?? ''}`);
+        break;
       case 'variable':
         lines.push(`保存变量 ${s.name} ${locatorToText(s.locator)} ${s.attribute ?? 'text'}`);
         break;
@@ -839,7 +854,8 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   等待选中/等待取消选中/等待聚焦/等待失焦 <定位> [秒]
   等待文本 <定位> 包含|等于 <文本> [秒]
   等待属性 <定位> <属性> 包含|等于 <值> [秒]
-  保存变量 <名称> <定位> [属性]（后续用 \${名称} 引用）
+  设置变量 <名称> <值>（后续用 \${名称} 引用）
+  保存变量 <名称> <定位> [属性]
   无障碍检查 [最大问题数]
   性能开始 [间隔秒] / 性能标记 <名称> / 性能结束
   元素截图 <定位> [文件名]             页面源码 [文件名]

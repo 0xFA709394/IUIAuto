@@ -67,7 +67,13 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       desc = '';
       kind = 'action';
 
-    if (step.type === 'variable') {
+    if (step.type === 'set_variable') {
+      kind = 'variable';
+      desc = `设置变量 ${step.name}`;
+      variables[step.name] = step.value;
+      pass = true;
+      detail = `${step.name}="${step.value}"`;
+    } else if (step.type === 'variable') {
       kind = 'variable';
       desc = `保存变量 ${step.name} ${step.locator?.value ?? ''}.${step.attribute}`;
       const locator = step.locator ?? {};
