@@ -191,7 +191,7 @@ console.log(await (await driver.$('~label.counter')).getText());   // Count: 1
 
 为防止畸形定位阻塞主线程，XPath / predicate / class chain 表达式限制为 16 KiB、64 层嵌套、128 个路径步骤；解析错误会截断超长输入，不会原样回显到响应中。
 
-GUI「Appium」页可直接选择策略、输入值、查找并执行点击/读文本/截图/滚动；也可查看/下载 page source XML。
+GUI「Appium」页可直接选择策略、输入值、查找并执行点击/读文本/截图/滚动；也可查看/下载 page source XML，并一键执行无障碍/可自动化性检查。
 
 ## 录制回放 + DSL 脚本（CLI 方式）
 

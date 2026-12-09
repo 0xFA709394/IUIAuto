@@ -50,10 +50,10 @@ if [ "$UDID" = "--boot-only" ] || [ -z "$UDID" ]; then
   UDID="${IUA_UDID:-}"
   if [ -z "$UDID" ]; then
     # 只从 iOS 段选择设备，避免误选同时 booted 的 visionOS 模拟器
-    UDID=$(xcrun simctl list devices booted | sed -n '/-- iOS/,/^-- /p' | grep -oE '\([0-9A-F-]{36}\)' | head -1 | tr -d '()')
+    UDID=$(xcrun simctl list devices booted | sed -n '/-- iOS/,/^-- /p' | grep -oE '\([0-9A-F-]{36}\)' | head -1 | tr -d '()' || true)
   fi
   if [ -z "$UDID" ]; then
-    UDID=$(xcrun simctl list devices available | grep "iPhone" | grep -oE '\([0-9A-F-]{36}\)' | head -1 | tr -d '()')
+    UDID=$(xcrun simctl list devices available | grep "iPhone" | grep -oE '\([0-9A-F-]{36}\)' | head -1 | tr -d '()' || true)
     if [ -z "$UDID" ]; then
       echo "✗ 未找到可用的 iPhone 模拟器（Xcode → Settings → Components 下载运行时）"; exit 1
     fi
