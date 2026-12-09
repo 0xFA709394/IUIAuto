@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /** DSL 回归：循环作用域 / 运算符校验 / 引号定位 */
 import assert from 'node:assert/strict';
-import { parseScript } from './iua_dsl.js';
+import { parseScript, stepsToDSL, expandVariables } from './iua_dsl.js';
+import { runSteps } from './iua_runner.js';
 
 const loopCases = [
   ['断言属性 id=slider.demo value 等于 50', 2],
@@ -28,4 +29,111 @@ const quotedAssert = parseScript('断言文本 "predicate=type == \'XCUIElementT
 assert.equal(quotedAssert[0].locator.using, '-ios predicate string');
 assert.equal(quotedAssert[0].value, '点我');
 
-console.log('DSL 回归 9/9 通过');
+const waitCases = [
+  ['等待出现', 'appear'], ['等待消失', 'disappear'], ['等待显示', 'visible'], ['等待隐藏', 'hidden'],
+  ['等待可用', 'enabled'], ['等待不可用', 'disabled'], ['等待选中', 'selected'],
+  ['等待取消选中', 'unselected'], ['等待聚焦', 'focused'], ['等待失焦', 'unfocused'],
+];
+for (const [command, state] of waitCases) {
+  const steps = parseScript(`${command} id=btn.counter 5`);
+  assert.equal(steps[0].action, 'wait_for_element');
+  assert.equal(steps[0].params.state, state);
+  assert.equal(steps[0].params.timeout, 5);
+
+  const bare = parseScript(`${command} btn.counter`)[0];
+  assert.equal(bare.action, 'wait_for');
+  assert.equal(bare.params.state, state);
+}
+const generatedWait = stepsToDSL([{ action: 'wait_for_element', using: 'accessibility id', value: 'btn.counter', state: 'visible', timeout: 5 }]);
+assert.equal(parseScript(generatedWait)[0].params.state, 'visible');
+assert.throws(() => parseScript('滑动 0 0 Infinity 100'), /四个数字/);
+assert.throws(() => parseScript('捏合 0 0 NaN 100'), /四个数字/);
+
+const waitText = parseScript('等待文本 "predicate=type == \'XCUIElementTypeStaticText\'" 包含 "Count: 2" 5')[0];
+assert.equal(waitText.action, 'wait_for_attribute');
+assert.equal(waitText.params.using, '-ios predicate string');
+assert.equal(waitText.params.attribute, 'text');
+assert.equal(waitText.params.operator, 'contains');
+assert.equal(waitText.params.expected, 'Count: 2');
+assert.equal(waitText.params.timeout, 5);
+const waitAttribute = parseScript('等待属性 slider.demo value 等于 50 3')[0];
+assert.equal(waitAttribute.params.using, 'accessibility id');
+assert.equal(waitAttribute.params.attribute, 'value');
+assert.equal(waitAttribute.params.expected, '50');
+assert.equal(waitAttribute.params.timeout, 3);
+assert.equal(parseScript('等待文本 field.input 等于 ""')[0].params.expected, '');
+assert.throws(() => parseScript('等待文本 field.input 包含 ""'), /不能为空/);
+assert.throws(() => parseScript('等待属性 slider.demo value 乱写 50'), /参数格式/);
+const generatedAttributeWait = stepsToDSL([{ action: 'wait_for_attribute', using: 'accessibility id', value: 'label.counter', attribute: 'text', operator: 'contains', expected: 'Count: 2', timeout: 5 }]);
+assert.equal(parseScript(generatedAttributeWait)[0].params.expected, 'Count: 2');
+
+const hashText = parseScript('输入 field.input 订单#123 # 行尾注释');
+assert.equal(hashText.at(-1).params.text, '订单#123');
+const hashXPath = parseScript('点击 "xpath=//XCUIElementTypeButton[@name=\'row#1\']"')[0];
+assert.equal(hashXPath.params.value, '//XCUIElementTypeButton[@name=\'row#1\']');
+const escapedQuote = parseScript('点击 "name=说\\"你好\\""')[0];
+assert.equal(escapedQuote.params.value, '说"你好"');
+assert.equal(parseScript('输入 field.input don\'t stop # 注释').at(-1).params.text, "don't stop");
+assert.throws(() => parseScript('点击 "未闭合'), /引号未闭合/);
+assert.throws(() => parseScript('循环 100\n循环 100\n循环 100\n探活\n结束循环\n结束循环\n结束循环'), /10000 步上限/);
+assert.throws(() => parseScript(Array(17).fill('循环 1').join('\n')), /16 层/);
+assert.throws(() => parseScript('循环 1.5\n探活\n结束循环'), /正整数/);
+assert.throws(() => parseScript('循环 2x\n探活\n结束循环'), /正整数/);
+assert.equal(expandVariables('${rand-9999}').length, 256);
+assert.equal(expandVariables('${rand-0}'), '');
+assert.equal(parseScript('性能开始 0.01')[0].params.interval, 0.1);
+assert.equal(parseScript('性能标记 "提交完成"')[0].params.label, '提交完成');
+assert.equal(parseScript('性能结束')[0].action, 'perf_stop');
+assert.throws(() => parseScript('性能标记 ""'), /非空名称/);
+assert.throws(() => parseScript('旋转 斜屏'), /横屏\/竖屏/);
+assert.equal(parseScript('无障碍检查 1')[0].params.maxIssues, 1);
+assert.equal(parseScript('无障碍检查 999')[0].params.maxIssues, 500);
+const look = parseScript('断言外观 home -5 300')[0];
+assert.equal(look.threshold, 0);
+assert.equal(look.pixelTolerance, 255);
+
+const retryStep = parseScript('重试 3 0.01 断言存在 btn.counter')[0];
+assert.deepEqual(retryStep.retry, { maxAttempts: 3, interval: 0.01 });
+assert.equal(parseScript('探活\n重试 2 断言存在 btn.counter')[1].line, 2);
+assert.throws(() => parseScript('重试 0 探活'), /1~5/);
+assert.throws(() => parseScript('重试 2 重试 2 探活'), /不能嵌套/);
+assert.throws(() => parseScript('重试 2 输入 field.input 文本'), /展开为一步/);
+let retryCalls = 0;
+const retryOutcome = await runSteps([retryStep], async () => ({ ok: ++retryCalls >= 2 }));
+assert.equal(retryOutcome.ok, true);
+assert.equal(retryCalls, 2);
+assert.equal(retryOutcome.results[0].attempts, 2);
+let exhaustedCalls = 0;
+const exhaustedOutcome = await runSteps([retryStep], async () => { exhaustedCalls++; return { ok: false, error: '仍不存在' }; });
+assert.equal(exhaustedOutcome.ok, false);
+assert.equal(exhaustedCalls, 3);
+assert.match(exhaustedOutcome.results[0].detail, /3 次尝试均失败/);
+const actionRetry = parseScript('重试 2 0 探活')[0];
+let actionCalls = 0;
+const actionOutcome = await runSteps([actionRetry], async () => ({ ok: ++actionCalls === 2 }));
+assert.equal(actionOutcome.ok, true);
+assert.equal(actionCalls, 2);
+
+const savedVariable = parseScript('保存变量 current label.counter text')[0];
+assert.equal(savedVariable.type, 'variable');
+assert.equal(savedVariable.name, 'current');
+assert.throws(() => parseScript('保存变量 1bad label.counter'), /需要/);
+const variableCalls = [];
+const variableOutcome = await runSteps(parseScript('保存变量 current label.counter text\n输入 field.input 值-${current}\n断言文本 label.counter 包含 ${current}'),
+  async (action, params) => {
+    variableCalls.push({ action, params });
+    if (action === 'find_element' || action === 'element_info') return { ok: true, data: { text: 'Count: 7' } };
+    return { ok: true, data: {} };
+  });
+assert.equal(variableOutcome.ok, true);
+assert.equal(variableCalls.find((call) => call.action === 'type_text').params.text, '值-Count: 7');
+let missingCalled = false;
+const missingOutcome = await runSteps(parseScript('剪贴板 设置 ${missing}'), async () => {
+  missingCalled = true;
+  return { ok: true };
+});
+assert.equal(missingOutcome.ok, false);
+assert.equal(missingCalled, false);
+assert.match(missingOutcome.results[0].detail, /未定义变量: missing/);
+
+console.log('DSL 回归通过（循环/定位/等待/重试/运行时变量/性能标记/注释引号/资源上限）');

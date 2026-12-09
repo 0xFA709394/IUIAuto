@@ -148,6 +148,8 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | `tag name` | 映射为 `class name`（兼容 Selenium 习惯） | `XCUIElementTypeButton` |
 | `link text` / `partial link text` | 映射为 label 精确/包含（兼容 Selenium 习惯） | `提交` |
 
+XPath / predicate / class chain 表达式限制为 16 KiB、64 层嵌套、128 个路径步骤；超限返回 `invalid selector`，错误内容不会原样回显超长表达式。
+
 元素属性（`GET .../attribute/:name`）支持：
 `name`、`label`、`value`、`text`、`identifier`、`type`、`class`、`enabled`、`visible`、
 `displayed`、`accessible`、`selected`、`focused`、`index`、`rect`、`x`、`y`、`width`、`height`、`xpath`、`placeholder`。
@@ -282,6 +284,10 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | `mobile: setPermission` / `resetPermission` | `service`（simctl 服务名）、`state: granted/denied/reset`、`bundleId?`；权限变更可能杀掉运行中的 App（当前 App 会自动等重连） |
 | `mobile: getAppStrings` | `language?`、`bundleId?` → `{language, strings}`（读 App bundle 的 Localizable.strings，宿主侧 plutil 解析） |
 | `mobile: activeElement` / `source` / `deviceInfo` / `keyboardShown` | — |
+| `mobile: getAgentCapabilities` | 返回 Agent 定位策略、等待状态、功能标记与实际限制值 |
+| `mobile: accessibilityAudit` | `maxIssues?`；返回无障碍问题、定位、建议与截断统计 |
+| `mobile: waitForElement` | 定位或 `element` + `state`/`timeout`/`interval`；等待元素状态 |
+| `mobile: waitForAttribute` | 定位或 `element` + `attribute`/`operator`/`expected`/`timeout`；等待属性匹配 |
 | `mobile: orientation` / `setOrientation` | `orientation` |
 | `mobile: viewportScreenshot` | — |
 | `mobile: performanceData` / `startPerfRecord` / `stopPerfRecord` | — |
@@ -348,9 +354,9 @@ App 管理 / 文件 / 录屏 / 权限 / 外观已通过宿主 `xcrun simctl` 支
   `unsupported operation`；`activateApp`（当前 App）、`isAppInstalled`/`app_state` 保持
   原降级语义（true / false / 0）。
 - **文件安全**：`@bundleId/…` 路径 resolve 后必须仍在数据容器内（防穿越）；单文件/目录
-  传输上限 64MB。
-- **录屏**：`recordVideo` 需要 SIGINT 优雅结束才有可用的 mp4（内部已处理）；
-  `timeLimit`/`remotePath` 等选项暂不支持，静默忽略。
+  传输上限 64MB，读取前先校验文件大小。
+- **录屏**：`recordVideo` 需要 SIGINT 优雅结束才有可用的 mp4（内部已处理）；启动失败会清理状态，
+  停止支持 SIGINT → SIGTERM → SIGKILL 升级且幂等。`timeLimit`/`remotePath` 等选项暂不支持，静默忽略。
 
 示例（WebdriverIO）：
 
@@ -380,6 +386,9 @@ await driver.backgroundApp(2);              // 切后台 2s 后拉回，自动�
 - **端口冲突**：GUI 与独立桥不能同时占用 9800；`--takeover` 可接管旧实例。
 - **App 未连接**：`POST /session` 返回 500 `session not created`；检查 App 是否启动、地址是否 9800。
 - **元素失效**：页面变化后旧句柄会返回 `stale element reference`，重新 find 即可。
+- **视觉对比**：`mobile: compareImages` 支持 `options.pixelTolerance`（0~255，默认 24）；结果包含 `diffPixels`、`diffRect`，基线或当前图限制为 16MP。
+- **Picker**：`selectPickerWheelValue` 先执行真实滑动，并读取原生选中行校验；未到达目标行时使用 `select_picker_row` 确定性兜底，避免惯性导致跨轮次不稳定。
 - **XPath/class chain 索引**：`[n]` 当前按全局匹配结果取第 n 个，不是严格的“每个父节点下第 n 个”；复杂层级建议使用唯一 identifier/name 或完整路径。
+- **HTTP 请求保护**：JSON 请求体最大 16MB，超限返回结构化 413；畸形 JSON 返回 400。请求头/请求体接收分别限制为 10s/30s，GUI 浏览器 WebSocket 单条消息最大 2MB。
 - **WebDriver 监听地址**：默认只绑定 `127.0.0.1`（`BRIDGE_HOST` 可改）；GUI 默认 `GUI_HOST=127.0.0.1`。
 - **App WebSocket**：9800 仍监听所有网卡以支持真机；当前无鉴权，请只在可信网络使用。

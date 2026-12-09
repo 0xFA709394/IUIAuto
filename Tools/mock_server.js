@@ -135,7 +135,7 @@ function send(action, params = {}, timeoutSec = 15) {
       resolve({ ok: false, error: 'App 未连接' });
       return;
     }
-    const id = `cmd-${++seq}`;
+    const id = `cmd-${process.pid.toString(36)}-${Date.now().toString(36)}-${++seq}`;
     const timer = setTimeout(() => {
       pending.delete(id);
       resolve({ ok: false, error: `本地等待超时 ${timeoutSec}s` });
@@ -165,7 +165,7 @@ function send(action, params = {}, timeoutSec = 15) {
 const HELP = `指令: ping | tap x y | tapv identifier | dtap x y | press x y dur |
       swipe fx fy tx ty | text identifier 文本 | textfirst 文本 | clear identifier |
       tree | info identifier | shot [0|1|2] | wait 秒 |
-      rec start | rec stop [文件]   （录制手工操作为 DSL 脚本）
+      rec start | rec pause | rec resume | rec stop [文件]   （录制手工操作为 DSL 脚本）
       quit`
 
 const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: 'cmd> ' });
@@ -189,6 +189,8 @@ rl.on('line', async (line) => {
       case 'rec': {
         if (args[0] === 'start') {
           console.log(resultLine(await send('record_start')));
+        } else if (args[0] === 'pause' || args[0] === 'resume') {
+          console.log(resultLine(await send(args[0] === 'pause' ? 'record_pause' : 'record_resume')));
         } else if (args[0] === 'stop') {
           const r = await send('record_stop');
           if (r.ok) {
@@ -199,7 +201,7 @@ rl.on('line', async (line) => {
             console.log(`已录制 ${steps.length} 步 → ${file}\n${dsl}`);
           } else { console.log(resultLine(r)); }
         } else {
-          console.log('用法: rec start | rec stop [文件名]');
+          console.log('用法: rec start | rec pause | rec resume | rec stop [文件名]');
         }
         break;
       }

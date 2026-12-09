@@ -48,6 +48,9 @@ extern NSString *const IUAConfigurationServerURLKey;
 /// 心跳间隔（秒），0 表示关闭心跳
 + (NSTimeInterval)heartbeatInterval;
 
+/// 单次心跳等待 pong 的最长时间（秒），0 表示关闭看门狗
++ (NSTimeInterval)heartbeatTimeout;
+
 /// 重连退避：最小/最大间隔（秒）
 + (NSTimeInterval)reconnectMinInterval;
 + (NSTimeInterval)reconnectMaxInterval;

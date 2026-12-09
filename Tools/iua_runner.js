@@ -20,23 +20,88 @@ import { fileURLToPath } from 'node:url';
 
 const BASELINE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'baselines');
 
+function substituteVariables(value, variables) {
+  if (typeof value === 'string') {
+    return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (placeholder, name) => {
+      if (!Object.hasOwn(variables, name)) throw new Error(`未定义变量: ${name}`);
+      return variables[name];
+    });
+  }
+  if (Array.isArray(value)) return value.map((item) => substituteVariables(item, variables));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, substituteVariables(item, variables)]));
+  }
+  return value;
+}
+
 export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
   const results = [];
+  const variables = Object.create(null);
   const total = steps.length;
+  if (total === 0) {
+    return { passed: 0, total: 1, ok: false,
+      results: [{ index: 0, total: 1, line: 0, kind: 'script', desc: '空脚本：没有可执行步骤',
+        pass: false, detail: '请至少添加一条动作或断言', attempts: 1, durationMs: 0, aborted: true }] };
+  }
   const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
 
   for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
+    let step;
+    try {
+      step = substituteVariables(steps[i], variables);
+    } catch (error) {
+      const result = { index: i, total, line: steps[i].line, kind: 'variable', desc: '变量替换失败',
+        pass: false, detail: error.message, attempts: 1, durationMs: 0, aborted: true };
+      results.push(result);
+      onProgress(result);
+      break;
+    }
+    const stepStartedAt = Date.now();
+    const maxAttempts = step.retry?.maxAttempts ?? 1;
+    const retryInterval = step.retry?.interval ?? 0.5;
     let pass = false, detail = '', desc = '', kind = 'action';
+    let attempt = 1;
+    for (; attempt <= maxAttempts; attempt++) {
+      pass = false;
+      detail = '';
+      desc = '';
+      kind = 'action';
 
-    if (step.type === 'action') {
+    if (step.type === 'variable') {
+      kind = 'variable';
+      desc = `保存变量 ${step.name} ${step.locator?.value ?? ''}.${step.attribute}`;
+      const locator = step.locator ?? {};
+      const r = await send('find_element', {
+        using: locator.using ?? 'accessibility id', value: locator.value, index: locator.index ?? 0,
+      }, 20);
+      if (!r.ok) {
+        detail = r.error || '元素不存在';
+      } else {
+        let actual = r.data?.[step.attribute];
+        if (actual === undefined) {
+          const attrResult = await send('element_action', {
+            using: locator.using ?? 'accessibility id', value: locator.value, index: locator.index ?? 0,
+            action: 'get_attribute', attribute: step.attribute,
+          }, 20);
+          actual = attrResult.ok ? attrResult.data?.value : undefined;
+        }
+        if (actual === undefined || actual === null) {
+          detail = `属性 ${step.attribute} 不存在`;
+        } else {
+          const text = typeof actual === 'object' ? JSON.stringify(actual) : String(actual);
+          variables[step.name] = text;
+          pass = true;
+          detail = `${step.name}="${text}"`;
+        }
+      }
+    } else if (step.type === 'action') {
       kind = 'action';
       desc = `${step.action} ${JSON.stringify(step.params)}`;
       // 等待类动作可能超过 send 的默认 20s；把 App 端 timeout 一起传下去
       let sendTimeout;
       if (step.action === 'wait') {
         sendTimeout = Math.min(120, Math.max(20, (Number(step.params?.seconds) || 1) + 5));
-      } else if (step.action === 'wait_for' || step.action === 'wait_for_element') {
+      } else if (step.action === 'wait_for' || step.action === 'wait_for_element' || step.action === 'wait_for_attribute') {
         sendTimeout = Math.min(120, Math.max(20, (Number(step.params?.timeout) || 10) + 5));
       } else if (step.action === 'perf_stop') {
         sendTimeout = 60;
@@ -117,7 +182,16 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       detail = a.detail;
     }
 
-    const result = { index: i, total, line: step.line, kind, desc, pass, detail, aborted: false };
+      if (pass) {
+        if (attempt > 1) detail = `第 ${attempt} 次尝试成功${detail ? `：${detail}` : ''}`;
+        break;
+      }
+      if (attempt < maxAttempts) await sleep(retryInterval);
+    }
+    if (!pass && maxAttempts > 1) detail = `${detail}（${maxAttempts} 次尝试均失败）`;
+
+    const result = { index: i, total, line: step.line, kind, desc, pass, detail,
+      attempts: Math.min(attempt, maxAttempts), durationMs: Date.now() - stepStartedAt, aborted: false };
     results.push(result);
     onProgress(result);
     if (!pass) {
@@ -210,10 +284,15 @@ async function runLookAssert(step, send) {
   }
 
   const baselineBase64 = readFileSync(file).toString('base64');
-  const r = await send('screenshot_compare', { baseline: baselineBase64, thresholdPercent: step.threshold }, 30);
+  const r = await send('screenshot_compare', {
+    baseline: baselineBase64,
+    thresholdPercent: step.threshold,
+    pixelTolerance: step.pixelTolerance ?? 24,
+  }, 30);
   if (!r.ok) {
     return { pass: false, detail: r.error || '对比失败' };
   }
   const d = r.data;
-  return { pass: d.pass !== false, detail: `差异 ${d.diffPercent}% / 阈值 ${d.thresholdPercent}%（${d.diffPixels}/${d.totalPixels} 像素）` };
+  const rect = d.diffRect ? `，区域 x=${d.diffRect.x} y=${d.diffRect.y} w=${d.diffRect.width} h=${d.diffRect.height}` : '';
+  return { pass: d.pass !== false, detail: `差异 ${d.diffPercent}% / 阈值 ${d.thresholdPercent}%（${d.diffPixels}/${d.totalPixels} 像素）${rect}` };
 }

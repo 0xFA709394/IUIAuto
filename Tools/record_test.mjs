@@ -47,7 +47,7 @@ wss.on('connection', (ws) => {
 const sleep = (s) => new Promise(r => setTimeout(r, s * 1000));
 const send = (action, params = {}, timeoutSec = 15) => new Promise((resolve) => {
   if (!socket) { resolve({ ok: false, error: '未连接' }); return; }
-  const id = `rt-${++seq}`;
+  const id = `rt-${process.pid.toString(36)}-${Date.now().toString(36)}-${++seq}`;
   const timer = setTimeout(() => { pending.delete(id); resolve({ ok: false, error: 'timeout' }); }, timeoutSec * 1000);
   pending.set(id, { resolve, timer });
   socket.send(JSON.stringify({ id, action, params, timeout: timeoutSec }));
@@ -68,8 +68,19 @@ async function main() {
   const start = await send('record_start');
   check('record_start', start.ok);
 
-  // 2. 合成操作序列（应全部被录制）
+  // 2. 合成操作序列（暂停期间的事件应被忽略）
   await send('tap_view', { identifier: 'btn.counter' }); await sleep(0.4);
+  const pause = await send('record_pause');
+  check('record_pause', pause.ok && !!pause.data?.paused);
+  await send('tap_view', { identifier: 'btn.counter' }); await sleep(0.4);
+  const pausedStatus = await send('record_status');
+  check('暂停期间步骤不增加', pausedStatus.ok && !!pausedStatus.data?.paused && pausedStatus.data?.steps === 1, JSON.stringify(pausedStatus.data));
+  const resume = await send('record_resume');
+  check('record_resume', resume.ok && !resume.data?.paused);
+  const duplicateStart = await send('record_start');
+  check('重复 start 不清空已有步骤', duplicateStart.ok && !!duplicateStart.data?.alreadyRecording);
+  const afterDuplicate = await send('record_status');
+  check('重复 start 后步骤保留', afterDuplicate.data?.steps === 1);
   await send('tap_view', { identifier: 'btn.counter' }); await sleep(0.4);
   await send('type_text', { identifier: 'field.input', text: '录制内容测试' }); await sleep(0.5);
   await send('swipe', { fromX: 200, fromY: 620, toX: 200, toY: 340, duration: 0.4 }); await sleep(0.8);
@@ -77,6 +88,9 @@ async function main() {
   // 3. 停止录制并校验
   const stop = await send('record_stop');
   check('record_stop', stop.ok);
+  check('停止时返回步骤上限与丢弃计数', stop.data?.stepLimit === 1000 && stop.data?.droppedSteps === 0 && !stop.data?.truncated);
+  const pauseAfterStop = await send('record_pause');
+  check('停止后 pause 明确报错', !pauseAfterStop.ok);
   const steps = stop.data?.steps ?? [];
   console.log('\n录制步骤:');
   steps.forEach((s, i) => console.log(`  ${i + 1}. ${JSON.stringify(s)}`));

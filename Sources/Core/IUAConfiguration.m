@@ -71,6 +71,10 @@ static NSString *const kDefaultServerURL = @"ws://127.0.0.1:9800/ws";
     return 20.0;
 }
 
++ (NSTimeInterval)heartbeatTimeout {
+    return 10.0;
+}
+
 + (NSTimeInterval)reconnectMinInterval {
     return 1.0;
 }
@@ -90,7 +94,7 @@ static NSString *const kDefaultServerURL = @"ws://127.0.0.1:9800/ws";
 }
 
 + (NSString *)agentVersion {
-    return @"0.3.0";
+    return @"0.4.0";
 }
 
 @end

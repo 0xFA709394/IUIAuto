@@ -25,8 +25,8 @@ SOFTWARE.
 //
 //  通信层：基于 NSURLSessionWebSocketTask（iOS 13+，系统自带，零第三方依赖）
 //  - 自动重连（指数退避 1s → 10s）
-//  - 心跳 ping（间隔见 IUAConfiguration）
-//  - JSON 文本帧收发
+//  - 心跳 ping + pong 超时看门狗（参数见 IUAConfiguration）
+//  - JSON 文本/二进制帧收发（单帧最大 8 MiB）
 //
 
 #import <Foundation/Foundation.h>
@@ -64,6 +64,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 发送 JSON（成功返回 YES；未连接或发送失败返回 NO）
 - (BOOL)sendJSON:(NSDictionary<NSString *, id> *)json;
+
+/// 异步读取连接、重连和心跳状态（回调在内部状态队列）
+- (void)connectionStatusWithCompletion:(void (^)(NSDictionary<NSString *, id> *status))completion;
 
 @end
 

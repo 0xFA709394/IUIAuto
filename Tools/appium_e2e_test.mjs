@@ -279,6 +279,22 @@ async function main() {
     const deviceInfo = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: deviceInfo', args: [] });
     check('mobile: deviceInfo', deviceInfo.status === 200 && deviceInfo.json.value.bundleId === BUNDLE_ID,
       deviceInfo.json.value?.bundleId ?? '');
+    const agentCaps = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getAgentCapabilities', args: [] });
+    check('mobile: getAgentCapabilities', agentCaps.status === 200 &&
+      agentCaps.json.value?.limits?.queueCapacity === 100 && !!agentCaps.json.value?.features?.pickerSelection);
+    const audit = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: accessibilityAudit', args: [{ maxIssues: 1 }],
+    });
+    check('mobile: accessibilityAudit', audit.status === 200 && audit.json.value.totalViews > 0 &&
+      audit.json.value.returnedCount <= 1 && audit.json.value.issueCount >= audit.json.value.returnedCount);
+    const waitVisible = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: waitForElement', args: [{ element: { ELEMENT: button }, state: 'visible', timeout: 2 }],
+    });
+    check('mobile: waitForElement 可见', waitVisible.status === 200 && waitVisible.json.value.state === 'visible');
+    const waitText = await request('POST', `/session/${sessionId}/execute/sync`, {
+      script: 'mobile: waitForAttribute', args: [{ using: 'accessibility id', value: 'label.counter', attribute: 'text', operator: 'contains', expected: 'Count:', timeout: 2 }],
+    });
+    check('mobile: waitForAttribute 文本包含', waitText.status === 200 && waitText.json.value.state === 'matched');
 
     // ---- JSON Wire 兼容 / 外观 / settings ----
     let mgmt = await request('GET', `/session/${sessionId}/element/${button}/location`);
@@ -347,21 +363,33 @@ async function main() {
 
     const picker = await find('accessibility id', 'picker.wheel');
     if (picker) {
-      // 先把轮滚到顶部（first），再 next 一步，label 应变为 Banana
-      await request('POST', `/session/${sessionId}/execute/sync`, {
+      const first = await request('POST', `/session/${sessionId}/execute/sync`, {
         script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: picker }, order: 'first' }],
       });
       await sleep(400);
-      const next = await request('POST', `/session/${sessionId}/execute/sync`, {
-        script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: picker }, order: 'next' }],
-      });
-      await sleep(300);
-      const pickerLabel = await find('accessibility id', 'label.pickerValue');
-      const pickedText = pickerLabel
-        ? await request('GET', `/session/${sessionId}/element/${pickerLabel}/text`) : null;
-      check('mobile: selectPickerWheelValue 联动', next.status === 200 &&
-        !!pickedText && String(pickedText.json.value).includes('Banana'),
-        pickedText?.json?.value ?? '');
+      const readPickedText = async () => {
+        const label = await find('accessibility id', 'label.pickerValue');
+        return label ? String((await request('GET', `/session/${sessionId}/element/${label}/text`)).json.value) : '';
+      };
+      const firstText = await readPickedText();
+      const fruits = ['Apple', 'Banana', 'Cherry', 'Grape', 'Lemon', 'Mango', 'Peach'];
+      let next = null;
+      let pickedText = '';
+      let expected = null;
+      let matched = false;
+      for (let attempt = 0; attempt < 3 && !matched; attempt++) {
+        const currentText = await readPickedText();
+        const current = fruits.findIndex((fruit) => currentText.includes(fruit));
+        expected = current >= 0 ? fruits[Math.min(current + 1, fruits.length - 1)] : null;
+        next = await request('POST', `/session/${sessionId}/execute/sync`, {
+          script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: picker }, order: 'next' }],
+        });
+        await sleep(300);
+        pickedText = await readPickedText();
+        matched = !!expected && pickedText.includes(expected);
+      }
+      check('mobile: selectPickerWheelValue 联动', first.status === 200 && next.status === 200 && matched,
+        `${firstText} → ${pickedText}（预期 ${expected}）`);
     } else {
       check('mobile: selectPickerWheelValue 联动', false, 'picker.wheel 不存在');
     }

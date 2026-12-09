@@ -179,16 +179,25 @@ function readJSON(req, limitBytes = 16 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let settled = false;
+    const tooLarge = () => wdError('invalid argument', `请求体超过 ${Math.round(limitBytes / 1024 / 1024)}MB`, 413);
+    if (Number(req.headers['content-length']) > limitBytes) {
+      settled = true;
+      reject(tooLarge());
+    }
     req.on('data', (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limitBytes) {
-        reject(wdError('invalid argument', `请求体超过 ${Math.round(limitBytes / 1024 / 1024)}MB`, 413));
-        req.destroy();
+        settled = true;
+        reject(tooLarge());
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       if (chunks.length === 0) return resolve({});
       try {
         const text = Buffer.concat(chunks).toString('utf8').trim();
@@ -197,7 +206,12 @@ function readJSON(req, limitBytes = 16 * 1024 * 1024) {
         reject(wdError('invalid argument', `JSON 解析失败: ${error.message}`, 400));
       }
     });
-    req.on('error', reject);
+    req.on('error', (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
   });
 }
 
@@ -209,7 +223,7 @@ function setCommonHeaders(res) {
 }
 
 function sendJSON(res, payload, status = 200) {
-  if (res.headersSent) return;
+  if (res.headersSent || res.destroyed) return;
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(payload));
 }
@@ -1461,6 +1475,7 @@ export function createAppiumBridge(options = {}) {
           }, 20);
           await sleep(300);
         }
+        const beforeSelection = await elementOp(record, 'get_picker_selection').catch(() => null);
         const offset = Math.min(Math.max(number(options.offset, 0.2), 0.01), 1);
         const rect = await elementRect(record);
         const fromX = rect.x + rect.width / 2;
@@ -1481,11 +1496,22 @@ export function createAppiumBridge(options = {}) {
         } else {
           await swipe(order);
         }
+        let selection = await elementOp(record, 'get_picker_selection').catch(() => null);
+        const before = beforeSelection?.selections?.[0];
+        const afterRow = selection?.selections?.[0]?.row;
+        if (before && before.rowCount > 0) {
+          const target = order === 'first' ? 0
+            : order === 'next' ? Math.min(before.row + 1, before.rowCount - 1)
+            : Math.max(before.row - 1, 0);
+          if (target !== afterRow) {
+            selection = await elementOp(record, 'select_picker_row', { component: 0, row: target });
+          }
+        }
         const label = await appSend('element_action', {
           using: record.using, value: record.value, index: record.index,
           action: 'get_attributes', ...snapshotMaxDepthParams(currentSession),
         }, 25);
-        return { order, ...(label ? { attributes: label } : {}) };
+        return { order, ...(selection ? { selection } : {}), ...(label ? { attributes: label } : {}) };
       }
       case 'addmedia': {
         return appManagement(currentSession, 'addMedia', options);
@@ -1592,6 +1618,8 @@ export function createAppiumBridge(options = {}) {
           params.thresholdPercent = threshold > 0 && threshold < 1
             ? threshold * 100 : threshold;
         }
+        const pixelTolerance = number(imageOptions.pixelTolerance ?? imageOptions.channelTolerance, NaN);
+        if (Number.isFinite(pixelTolerance)) params.pixelTolerance = pixelTolerance;
         const result = await send('screenshot_compare', params, 40);
         if (!result || result.ok !== true) {
           if (result?.data) {
@@ -1606,6 +1634,36 @@ export function createAppiumBridge(options = {}) {
           throw wdError('unknown error', result?.error || '图像对比失败', 500);
         }
         return { pass: true, diffPercent: number(result?.data?.diffPercent, 0), ...(result?.data || {}) };
+      }
+      case 'waitforelement': {
+        const record = elementRecord();
+        const locator = record ? record : normalizeLocator(options.using ?? 'accessibility id', options.value);
+        if (!record && options.value === undefined) throw wdError('invalid argument', '缺少元素定位 value 或 element', 400);
+        const timeout = Math.min(Math.max(number(options.timeout, 10), 0.5), 60);
+        return appSend('wait_for_element', {
+          using: locator.using, value: locator.value, index: locator.index ?? 0,
+          state: options.state, timeout, interval: options.interval,
+        }, Math.min(timeout + 5, 120));
+      }
+      case 'waitforattribute': {
+        const record = elementRecord();
+        const locator = record ? record : normalizeLocator(options.using ?? 'accessibility id', options.value);
+        if (!record && options.value === undefined) throw wdError('invalid argument', '缺少元素定位 value 或 element', 400);
+        const expected = Object.hasOwn(options, 'expected') ? options.expected : options.text;
+        if (expected === undefined) throw wdError('invalid argument', '缺少 expected', 400);
+        const timeout = Math.min(Math.max(number(options.timeout, 10), 0.5), 60);
+        return appSend('wait_for_attribute', {
+          using: locator.using, value: locator.value, index: locator.index ?? 0,
+          attribute: options.attribute ?? 'text', operator: options.operator ?? 'equals',
+          expected: String(expected), timeout, interval: options.interval,
+        }, Math.min(timeout + 5, 120));
+      }
+      case 'accessibilityaudit': {
+        const maxIssues = Math.min(Math.max(Math.round(number(options.maxIssues, 200)), 1), 500);
+        return appSend('accessibility_audit', { maxIssues });
+      }
+      case 'getagentcapabilities': {
+        return appSend('capabilities');
       }
       case 'getdevicetime': {
         const data = await appSend('device_info', {}, 10);
@@ -2179,6 +2237,14 @@ export function createAppiumBridge(options = {}) {
       sendError(res, error);
     });
   });
+  server.requestTimeout = 30000;
+  server.headersTimeout = 10000;
+  server.keepAliveTimeout = 5000;
+  server.maxHeadersCount = 100;
+  server.on('clientError', (error, socket) => {
+    log(`HTTP 客户端错误: ${error.message}`);
+    if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+  });
 
   return {
     server,
@@ -2225,7 +2291,7 @@ async function main() {
         resolve({ ok: false, error: 'App 未连接' });
         return;
       }
-      const id = `wd-${++seq}`;
+      const id = `wd-${process.pid.toString(36)}-${Date.now().toString(36)}-${++seq}`;
       const timer = setTimeout(() => {
         pending.delete(id);
         resolve({ ok: false, error: `超时 ${timeoutSec}s` });

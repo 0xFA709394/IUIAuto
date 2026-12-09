@@ -26,6 +26,7 @@ SOFTWARE.
 #import "IUALogger.h"
 #import "IUAConfiguration.h"
 #import <math.h>
+#import <arpa/inet.h>
 
 typedef NS_ENUM(NSUInteger, IUAWSState) {
     IUAWSStateIdle = 0,
@@ -36,22 +37,36 @@ typedef NS_ENUM(NSUInteger, IUAWSState) {
 static void *kIUAWSStateQueueKey = &kIUAWSStateQueueKey;
 static const NSUInteger kIUAWSMaxIncomingMessageBytes = 8 * 1024 * 1024;
 
+static BOOL IUAIsLocalOrPrivateIPv4Bytes(const uint8_t *bytes) {
+    if (bytes[0] == 127 || bytes[0] == 10) return YES;
+    if (bytes[0] == 192 && bytes[1] == 168) return YES;
+    if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return YES;
+    return NO;
+}
+
 /// 仅对本机/内网地址放宽自签名证书；公网 wss 仍走系统默认校验，降低 MITM 面
 static BOOL IUAIsLocalOrPrivateHost(NSString *host) {
     NSString *lower = host.lowercaseString ?: @"";
+    if ([lower hasSuffix:@"."] && lower.length > 1) {
+        lower = [lower substringToIndex:lower.length - 1];
+    }
     if (lower.length == 0) return NO;
     if ([lower isEqualToString:@"localhost"] || [lower hasSuffix:@".local"]) return YES;
-    if ([lower containsString:@":"]) {
-        if ([lower isEqualToString:@"::1"] || [lower hasPrefix:@"fe80:"] ||
-            [lower hasPrefix:@"fc"] || [lower hasPrefix:@"fd"]) return YES;
+
+    const char *cHost = lower.UTF8String;
+    struct in_addr ipv4;
+    if (inet_pton(AF_INET, cHost, &ipv4) == 1) {
+        return IUAIsLocalOrPrivateIPv4Bytes((const uint8_t *)&ipv4);
     }
-    NSArray<NSString *> *parts = [lower componentsSeparatedByString:@"."];
-    if (parts.count != 4) return NO;
-    NSInteger a = parts[0].integerValue, b = parts[1].integerValue;
-    if (a == 127) return YES;
-    if (a == 10) return YES;
-    if (a == 192 && b == 168) return YES;
-    if (a == 172 && b >= 16 && b <= 31) return YES;
+
+    struct in6_addr ipv6;
+    if (inet_pton(AF_INET6, cHost, &ipv6) != 1) return NO;
+    if (IN6_IS_ADDR_LOOPBACK(&ipv6) || IN6_IS_ADDR_LINKLOCAL(&ipv6)) return YES;
+    const uint8_t *bytes = (const uint8_t *)&ipv6;
+    if ((bytes[0] & 0xfe) == 0xfc) return YES;
+    if (IN6_IS_ADDR_V4MAPPED(&ipv6)) {
+        return IUAIsLocalOrPrivateIPv4Bytes(bytes + 12);
+    }
     return NO;
 }
 
@@ -107,6 +122,8 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
 @property (nonatomic, assign) IUAWSState state;
 @property (nonatomic, assign) NSUInteger reconnectAttempt;   // 连续失败次数（退避基数）
 @property (nonatomic, strong, nullable) dispatch_source_t heartbeatTimer;
+@property (nonatomic, assign) NSUInteger heartbeatGeneration;
+@property (nonatomic, assign) BOOL heartbeatAwaitingPong;
 @property (nonatomic, assign) BOOL manualDisconnected;
 
 @end
@@ -144,6 +161,23 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
         connected = (self.state == IUAWSStateConnected);
     }];
     return connected;
+}
+
+- (void)connectionStatusWithCompletion:(void (^)(NSDictionary<NSString *, id> *status))completion {
+    dispatch_async(self.stateQueue, ^{
+        if (!completion) return;
+        NSString *state = self.state == IUAWSStateConnected ? @"connected"
+            : self.state == IUAWSStateConnecting ? @"connecting" : @"idle";
+        completion(@{
+            @"connected" : @(self.state == IUAWSStateConnected),
+            @"state" : state,
+            @"url" : self.URL.absoluteString ?: @"",
+            @"reconnectAttempt" : @(self.reconnectAttempt),
+            @"heartbeatAwaitingPong" : @(self.heartbeatAwaitingPong),
+            @"heartbeatInterval" : @([IUAConfiguration heartbeatInterval]),
+            @"heartbeatTimeout" : @([IUAConfiguration heartbeatTimeout]),
+        });
+    });
 }
 
 - (void)dealloc {
@@ -203,15 +237,22 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
 }
 
 - (void)handleDisconnectWithError:(nullable NSError *)error {
+    [self handleDisconnectWithError:error forTask:nil];
+}
+
+- (void)handleDisconnectWithError:(nullable NSError *)error
+                          forTask:(nullable NSURLSessionWebSocketTask *)task {
     // 回调来自 session delegate queue / 心跳回调 / send 完成回调，
     // 统一回到 stateQueue，避免与 connect/disconnect 并发修改状态。
     if ([self isOnStateQueue]) {
+        if (task && self.task != task) return;
         [self handleDisconnectOnStateQueue:error];
         return;
     }
     __weak typeof(self) weakSelf = self;
     dispatch_async(self.stateQueue, ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (task && strongSelf.task != task) return;
         [strongSelf handleDisconnectOnStateQueue:error];
     });
 }
@@ -271,25 +312,32 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
         }
         if (message.string.length > 0) {
             [strongSelf handleTextMessage:message.string];
+        } else if (message.data.length > 0) {
+            [strongSelf handleDataMessage:message.data];
         }
         [strongSelf receiveLoopOnTask:task];
     }];
 }
 
 - (void)handleTextMessage:(NSString *)text {
-    if (text.length > kIUAWSMaxIncomingMessageBytes) {
-        IUALogWarn(@"WS: 收到超大消息（%lu 字符），已丢弃", (unsigned long)text.length);
-        return;
-    }
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     if (!data) {
-        IUALogWarn(@"WS: 收到无法解码的消息");
+        IUALogWarn(@"WS: 收到无法解码的文本消息");
+        return;
+    }
+    [self handleDataMessage:data];
+}
+
+- (void)handleDataMessage:(NSData *)data {
+    if (data.length > kIUAWSMaxIncomingMessageBytes) {
+        IUALogWarn(@"WS: 收到超大消息（%lu 字节），已丢弃", (unsigned long)data.length);
         return;
     }
     NSError *error = nil;
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
     if (![json isKindOfClass:[NSDictionary class]]) {
-        IUALogWarn(@"WS: 收到非 JSON 对象消息: %@", text.length > 80 ? [text substringToIndex:80] : text);
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        IUALogWarn(@"WS: 收到非 JSON 对象消息: %@", text.length > 80 ? [text substringToIndex:80] : (text ?: @"<binary>"));
         return;
     }
     [self.delegate webSocket:self didReceiveJSON:(NSDictionary *)json];
@@ -335,12 +383,13 @@ static id IUASanitizeJSONValue(id value) {
         }
         NSURLSessionWebSocketMessage *message = [[NSURLSessionWebSocketMessage alloc]
             initWithString:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
+        NSURLSessionWebSocketTask *task = self.task;
         __weak typeof(self) weakSelf = self;
-        [self.task sendMessage:message completionHandler:^(NSError * _Nullable sendError) {
+        [task sendMessage:message completionHandler:^(NSError * _Nullable sendError) {
             if (sendError) {
                 IUALogWarn(@"WS: 发送失败: %@", sendError.localizedDescription);
-                // 发送失败通常意味着连接已死，走断开流程触发重连
-                [weakSelf handleDisconnectWithError:sendError];
+                // 旧任务的失败回调不得断开已建立的新连接
+                [weakSelf handleDisconnectWithError:sendError forTask:task];
             }
         }];
         sent = YES;
@@ -367,11 +416,39 @@ static id IUASanitizeJSONValue(id value) {
         if (!strongSelf || strongSelf.state != IUAWSStateConnected || !strongSelf.task) {
             return;
         }
-        [strongSelf.task sendPingWithPongReceiveHandler:^(NSError * _Nullable error) {
-            if (error) {
-                IUALogWarn(@"WS: 心跳无响应: %@", error.localizedDescription);
-                [weakSelf handleDisconnectWithError:error];
-            }
+        if (strongSelf.heartbeatAwaitingPong) {
+            NSError *error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut
+                userInfo:@{NSLocalizedDescriptionKey : @"上一次心跳仍未收到 pong"}];
+            [strongSelf handleDisconnectOnStateQueue:error];
+            return;
+        }
+        NSURLSessionWebSocketTask *task = strongSelf.task;
+        NSUInteger generation = ++strongSelf.heartbeatGeneration;
+        strongSelf.heartbeatAwaitingPong = YES;
+        NSTimeInterval timeout = [IUAConfiguration heartbeatTimeout];
+        if (timeout > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), strongSelf.stateQueue, ^{
+                __strong typeof(weakSelf) timeoutSelf = weakSelf;
+                if (!timeoutSelf || timeoutSelf.task != task || timeoutSelf.heartbeatGeneration != generation ||
+                    !timeoutSelf.heartbeatAwaitingPong) {
+                    return;
+                }
+                NSError *error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut
+                    userInfo:@{NSLocalizedDescriptionKey : [NSString stringWithFormat:@"心跳 %.1fs 未收到 pong", timeout]}];
+                [timeoutSelf handleDisconnectOnStateQueue:error];
+            });
+        }
+        [task sendPingWithPongReceiveHandler:^(NSError * _Nullable error) {
+            __strong typeof(weakSelf) pongSelf = weakSelf;
+            if (!pongSelf) return;
+            dispatch_async(pongSelf.stateQueue, ^{
+                if (pongSelf.task != task || pongSelf.heartbeatGeneration != generation) return;
+                pongSelf.heartbeatAwaitingPong = NO;
+                if (error) {
+                    IUALogWarn(@"WS: 心跳失败: %@", error.localizedDescription);
+                    [pongSelf handleDisconnectOnStateQueue:error];
+                }
+            });
         }];
     });
     dispatch_resume(timer);
@@ -379,6 +456,8 @@ static id IUASanitizeJSONValue(id value) {
 }
 
 - (void)stopHeartbeat {
+    self.heartbeatGeneration += 1;
+    self.heartbeatAwaitingPong = NO;
     if (self.heartbeatTimer) {
         dispatch_source_cancel(self.heartbeatTimer);
         self.heartbeatTimer = nil;

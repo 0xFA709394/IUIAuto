@@ -10,31 +10,31 @@
 		0D862395C138153316E81A81 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = ACDB979F9E1842C88FA416CD /* Localizable.strings */; };
 		1D1FE8CB2D90F0DF843DCF8C /* DemoViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 0398DDD708A75BF88252197B /* DemoViewController.m */; };
 		45BDB2CD5E7342E16BFCCD75 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 3B30962B4AF37C70CC088609 /* main.m */; };
-		5A111441C98FA423CE761208 /* Pods_IUIAutoExample.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4CC7B2F6CCCB06D0280428F1 /* Pods_IUIAutoExample.framework */; };
+		88FDCE4FBD1A4F2B861FA12E /* Pods_IUIAutoExample.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2ABA33802F8CD8A806163F68 /* Pods_IUIAutoExample.framework */; };
 		FBDEED70280D92DFD88C2E03 /* AppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 2B732E36F3AB261481FA4334 /* AppDelegate.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		021B976E9C6863BD26DAEF3B /* AppDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AppDelegate.h; sourceTree = "<group>"; };
 		0398DDD708A75BF88252197B /* DemoViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DemoViewController.m; sourceTree = "<group>"; };
+		2856F6EDC9F6ACDB0B9B02A4 /* Pods-IUIAutoExample.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IUIAutoExample.release.xcconfig"; path = "Target Support Files/Pods-IUIAutoExample/Pods-IUIAutoExample.release.xcconfig"; sourceTree = "<group>"; };
 		2A3954BF88F3230E8708E0C0 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		2ABA33802F8CD8A806163F68 /* Pods_IUIAutoExample.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_IUIAutoExample.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		2B732E36F3AB261481FA4334 /* AppDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AppDelegate.m; sourceTree = "<group>"; };
 		3B30962B4AF37C70CC088609 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
-		4CC7B2F6CCCB06D0280428F1 /* Pods_IUIAutoExample.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_IUIAutoExample.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		72D0FF80E62A6383AF98E54C /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		7F766213A5150725C961B185 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
-		855907945CEF1E991700CCB0 /* Pods-IUIAutoExample.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IUIAutoExample.release.xcconfig"; path = "Target Support Files/Pods-IUIAutoExample/Pods-IUIAutoExample.release.xcconfig"; sourceTree = "<group>"; };
 		957678620D448F8041E75871 /* IUIAutoExample.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = IUIAutoExample.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		CE7F87E8C37D8C3E15A26DD6 /* Pods-IUIAutoExample.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IUIAutoExample.debug.xcconfig"; path = "Target Support Files/Pods-IUIAutoExample/Pods-IUIAutoExample.debug.xcconfig"; sourceTree = "<group>"; };
+		C57610CBA32C43E5F8831D0E /* Pods-IUIAutoExample.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IUIAutoExample.debug.xcconfig"; path = "Target Support Files/Pods-IUIAutoExample/Pods-IUIAutoExample.debug.xcconfig"; sourceTree = "<group>"; };
 		FDC4CCD8D3C9324A5E04070F /* DemoViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DemoViewController.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		22FFC93D891D3C33A4F0102A /* Frameworks */ = {
+		6E249F91FB6B7BC7CB8A6A81 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				5A111441C98FA423CE761208 /* Pods_IUIAutoExample.framework in Frameworks */,
+				88FDCE4FBD1A4F2B861FA12E /* Pods_IUIAutoExample.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -49,11 +49,11 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		0E97273F809DC24BA3925E8E /* Pods */ = {
+		09A4EB3AB4E3C31265CE4CA2 /* Pods */ = {
 			isa = PBXGroup;
 			children = (
-				CE7F87E8C37D8C3E15A26DD6 /* Pods-IUIAutoExample.debug.xcconfig */,
-				855907945CEF1E991700CCB0 /* Pods-IUIAutoExample.release.xcconfig */,
+				C57610CBA32C43E5F8831D0E /* Pods-IUIAutoExample.debug.xcconfig */,
+				2856F6EDC9F6ACDB0B9B02A4 /* Pods-IUIAutoExample.release.xcconfig */,
 			);
 			name = Pods;
 			path = Pods;
@@ -78,15 +78,15 @@
 			children = (
 				18268AE3E6B1947ADC0E740E /* IUIAutoExample */,
 				087344965CE058177183757D /* Products */,
-				0E97273F809DC24BA3925E8E /* Pods */,
-				B944CE127FA509395A89A976 /* Frameworks */,
+				09A4EB3AB4E3C31265CE4CA2 /* Pods */,
+				79E86B4FABBA99760D810745 /* Frameworks */,
 			);
 			sourceTree = "<group>";
 		};
-		B944CE127FA509395A89A976 /* Frameworks */ = {
+		79E86B4FABBA99760D810745 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				4CC7B2F6CCCB06D0280428F1 /* Pods_IUIAutoExample.framework */,
+				2ABA33802F8CD8A806163F68 /* Pods_IUIAutoExample.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -98,10 +98,10 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 33FD507555EA453A1F0B8C12 /* Build configuration list for PBXNativeTarget "IUIAutoExample" */;
 			buildPhases = (
-				B03F3DC6BDF7EBDD163FA68D /* [CP] Check Pods Manifest.lock */,
+				3B89347DB64CE81A5339D9DD /* [CP] Check Pods Manifest.lock */,
 				6BC3DA3904D912F24A770B7F /* Sources */,
 				A398E7B16AEF144C119CEACC /* Resources */,
-				22FFC93D891D3C33A4F0102A /* Frameworks */,
+				6E249F91FB6B7BC7CB8A6A81 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -155,7 +155,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		B03F3DC6BDF7EBDD163FA68D /* [CP] Check Pods Manifest.lock */ = {
+		3B89347DB64CE81A5339D9DD /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -207,7 +207,7 @@
 /* Begin XCBuildConfiguration section */
 		03913B26FA4B97F1956388C6 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 855907945CEF1E991700CCB0 /* Pods-IUIAutoExample.release.xcconfig */;
+			baseConfigurationReference = 2856F6EDC9F6ACDB0B9B02A4 /* Pods-IUIAutoExample.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -344,7 +344,7 @@
 		};
 		D24BEF584B98974D8A161CE7 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = CE7F87E8C37D8C3E15A26DD6 /* Pods-IUIAutoExample.debug.xcconfig */;
+			baseConfigurationReference = C57610CBA32C43E5F8831D0E /* Pods-IUIAutoExample.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";

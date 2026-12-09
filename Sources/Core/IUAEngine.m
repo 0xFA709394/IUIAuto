@@ -277,16 +277,35 @@ static NSDictionary<NSString *, id> *IUADeviceInfoJSON(void) {
     };
 }
 
+static NSArray<NSDictionary<NSString *, id> *> *IUAPickerSelectionJSON(UIPickerView *picker) {
+    if (!picker.dataSource) return @[];
+    NSInteger components = [picker.dataSource numberOfComponentsInPickerView:picker];
+    NSMutableArray<NSDictionary<NSString *, id> *> *selections = [NSMutableArray array];
+    for (NSInteger component = 0; component < components; component++) {
+        NSInteger row = [picker selectedRowInComponent:component];
+        NSInteger rowCount = [picker.dataSource pickerView:picker numberOfRowsInComponent:component];
+        NSString *title = nil;
+        if ([picker.delegate respondsToSelector:@selector(pickerView:titleForRow:forComponent:)]) {
+            title = [picker.delegate pickerView:picker titleForRow:row forComponent:component];
+        } else if ([picker.delegate respondsToSelector:@selector(pickerView:attributedTitleForRow:forComponent:)]) {
+            title = [picker.delegate pickerView:picker attributedTitleForRow:row forComponent:component].string;
+        }
+        [selections addObject:@{@"component" : @(component), @"row" : @(row),
+                                @"rowCount" : @(rowCount), @"title" : title ?: @""}];
+    }
+    return selections;
+}
+
 /// NSNumber 直接可用；NSString 必须能完整解析为数值（"12.5" ✓ "abc"/"12x" ✗）
 static BOOL IUAIsNumeric(id value) {
-    if ([value isKindOfClass:[NSNumber class]]) return YES;
+    if ([value isKindOfClass:[NSNumber class]]) return isfinite([value doubleValue]);
     if (![value isKindOfClass:[NSString class]]) return NO;
-    NSString *trimmed = [(NSString *)value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    NSString *trimmed = [(NSString *)value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length == 0) return NO;
     const char *cstr = trimmed.UTF8String;
     char *end = NULL;
-    strtod(cstr, &end);
-    return end != cstr && *end == '\0' && end != NULL;
+    double number = strtod(cstr, &end);
+    return end && end != cstr && *end == '\0' && isfinite(number);
 }
 
 static BOOL IUALoadPoint(NSDictionary<NSString *, id> * _Nullable params,
@@ -316,7 +335,7 @@ static BOOL IUALoadPointFromIdentifier(NSString *identifier, CGPoint *outPoint, 
     }
     UIWindow *window = view.window ?: [IUAViewIntrospector keyWindow];
     CGPoint center = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)) toView:window];
-    if (isnan(center.x) || isnan(center.y)) {
+    if (!isfinite(center.x) || !isfinite(center.y)) {
         *errorText = @"view 中心点计算失败";
         return NO;
     }
@@ -365,6 +384,47 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
     return valid;
 }
 
+static NSString *IUACanonicalWaitState(NSString *rawState) {
+    NSString *state = [rawState isKindOfClass:[NSString class]] ? rawState.lowercaseString : @"appear";
+    state = [state stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (state.length == 0) return @"appear";
+    NSDictionary<NSString *, NSString *> *aliases = @{
+        @"exists" : @"appear", @"present" : @"appear", @"appeared" : @"appear",
+        @"missing" : @"disappear", @"disappeared" : @"disappear",
+        @"displayed" : @"visible", @"not_displayed" : @"hidden",
+        @"deselected" : @"unselected", @"blurred" : @"unfocused",
+    };
+    return aliases[state] ?: state;
+}
+
+static BOOL IUAIsValidWaitState(NSString *state) {
+    return [@[@"appear", @"disappear", @"visible", @"hidden", @"enabled", @"disabled",
+              @"selected", @"unselected", @"focused", @"unfocused"] containsObject:state];
+}
+
+static BOOL IUAWaitStateMatches(NSString *state, UIView *view) {
+    if ([state isEqualToString:@"appear"]) return view != nil;
+    if ([state isEqualToString:@"disappear"]) return view == nil;
+    if ([state isEqualToString:@"hidden"] && !view) return YES;
+    if (!view) return NO;
+    NSDictionary<NSString *, id> *attributes = [IUAElementQuery attributesForView:view];
+    if ([state isEqualToString:@"visible"]) return [attributes[@"visible"] boolValue];
+    if ([state isEqualToString:@"hidden"]) return ![attributes[@"visible"] boolValue];
+    if ([state isEqualToString:@"enabled"]) return [attributes[@"enabled"] boolValue];
+    if ([state isEqualToString:@"disabled"]) return ![attributes[@"enabled"] boolValue];
+    if ([state isEqualToString:@"selected"]) return [attributes[@"selected"] boolValue];
+    if ([state isEqualToString:@"unselected"]) return ![attributes[@"selected"] boolValue];
+    if ([state isEqualToString:@"focused"]) return [attributes[@"focused"] boolValue];
+    if ([state isEqualToString:@"unfocused"]) return ![attributes[@"focused"] boolValue];
+    return NO;
+}
+
+static NSString *IUATextForAttributeValue(id value) {
+    if ([value isKindOfClass:[NSString class]]) return value;
+    if ([value isKindOfClass:[NSNumber class]]) return [value stringValue];
+    return value ? [value description] : @"";
+}
+
 @interface IUAEngine () <IUAWebSocketClientDelegate>
 @property (nonatomic, strong, nullable) IUAWebSocketClient *client;
 @property (nonatomic, strong) IUACommandDispatcher *dispatcher;
@@ -384,11 +444,21 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
 - (void)waitForElementUsing:(NSString *)using
                       value:(NSString *)value
                       index:(NSInteger)index
-                disappearing:(BOOL)disappearing
+                      state:(NSString *)state
                     deadline:(NSDate *)deadline
                       waited:(NSTimeInterval)waited
                     interval:(NSTimeInterval)interval
                   completion:(void (^)(BOOL, NSDictionary *, NSString *))finish;
+- (void)waitForAttributeUsing:(NSString *)using
+                        value:(NSString *)value
+                        index:(NSInteger)index
+                    attribute:(NSString *)attribute
+                     operator:(NSString *)operator
+                     expected:(NSString *)expected
+                     deadline:(NSDate *)deadline
+                       waited:(NSTimeInterval)waited
+                     interval:(NSTimeInterval)interval
+                   completion:(void (^)(BOOL, NSDictionary *, NSString *))finish;
 @end
 
 @implementation IUAEngine
@@ -457,7 +527,9 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
 }
 
 - (NSArray<NSString *> *)registeredActions {
-    return [self.dispatcher registeredActions];
+    NSArray<NSString *> *actions = [[self.dispatcher registeredActions]
+        arrayByAddingObjectsFromArray:@[@"dispatcher_status", @"cancel_command", @"connection_status"]];
+    return [actions sortedArrayUsingSelector:@selector(compare:)];
 }
 
 #pragma mark - IUAWebSocketClientDelegate
@@ -467,7 +539,7 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
                  @"agent" : @"IUIAuto",
                  @"version" : [IUAConfiguration agentVersion],
                  @"environment" : [IUAViewIntrospector environmentJSON],
-                 @"actions" : [self.dispatcher registeredActions],
+                 @"actions" : [self registeredActions],
                  @"timestamp" : @(round(NSDate.date.timeIntervalSince1970 * 1000))}];
     [self notifyConnectionState:YES];
 }
@@ -478,10 +550,67 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
     IUACommand *command = [IUACommand commandWithJSONObject:json error:&error];
     if (command) {
         __weak typeof(self) weakSelf = self;
+        if ([command.action isEqualToString:@"connection_status"]) {
+            CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+            void (^sendStatus)(NSDictionary<NSString *, id> *) = ^(NSDictionary<NSString *, id> *status) {
+                IUACommandResult *result = [IUACommandResult resultForCommand:command ok:YES data:status
+                    errorText:nil elapsed:CFAbsoluteTimeGetCurrent() - start];
+                [weakSelf send:result.jsonDictionary];
+            };
+            if (self.client) {
+                [self.client connectionStatusWithCompletion:sendStatus];
+            } else {
+                sendStatus(@{@"connected" : @NO, @"state" : @"idle",
+                             @"url" : [IUAConfiguration serverURLString] ?: @"",
+                             @"reconnectAttempt" : @0, @"heartbeatAwaitingPong" : @NO});
+            }
+            return;
+        }
+        if ([command.action isEqualToString:@"dispatcher_status"]) {
+            CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+            [self.dispatcher statusWithCompletion:^(NSDictionary<NSString *, id> *status) {
+                IUACommandResult *result = [IUACommandResult resultForCommand:command ok:YES data:status
+                    errorText:nil elapsed:CFAbsoluteTimeGetCurrent() - start];
+                [weakSelf send:result.jsonDictionary];
+            }];
+            return;
+        }
+        if ([command.action isEqualToString:@"cancel_command"]) {
+            CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+            NSString *targetId = [command stringParam:@"commandId"] ?: [command stringParam:@"targetId"];
+            if (targetId.length == 0) {
+                IUACommandResult *result = [IUACommandResult resultForCommand:command ok:NO data:nil
+                    errorText:@"cancel_command 需要 params.commandId" elapsed:CFAbsoluteTimeGetCurrent() - start];
+                [self send:result.jsonDictionary];
+                return;
+            }
+            [self.dispatcher cancelQueuedCommandWithId:targetId completion:^(NSDictionary<NSString *, id> *status) {
+                BOOL cancelled = [status[@"cancelled"] boolValue];
+                NSString *error = nil;
+                if (!cancelled) {
+                    NSString *state = status[@"status"];
+                    error = [state isEqualToString:@"executing"] ? @"指令已开始执行，只能取消待执行指令"
+                        : [state isEqualToString:@"completed"] ? @"指令已完成，无法取消"
+                        : @"找不到待取消指令";
+                }
+                IUACommandResult *result = [IUACommandResult resultForCommand:command ok:cancelled data:status
+                    errorText:error elapsed:CFAbsoluteTimeGetCurrent() - start];
+                [weakSelf send:result.jsonDictionary];
+            }];
+            return;
+        }
         [self.dispatcher dispatchCommand:command completion:^(IUACommandResult *result) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             [strongSelf send:result.jsonDictionary];
         }];
+        return;
+    }
+
+    NSString *invalidCommandId = [json[@"id"] isKindOfClass:[NSString class]] ? json[@"id"] : nil;
+    if (invalidCommandId.length > 0 && error) {
+        [self send:@{@"type" : @"result", @"id" : invalidCommandId,
+                     @"ok" : @NO, @"data" : @{@"code" : @"invalid_command"},
+                     @"error" : error.localizedDescription ?: @"指令格式非法", @"elapsed" : @0}];
         return;
     }
 
@@ -517,6 +646,36 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
 
     simple(@"app_info", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
         finish(YES, [IUAViewIntrospector environmentJSON], nil);
+    });
+
+    simple(@"capabilities", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
+        NSMutableDictionary<NSString *, id> *limits = [[self.dispatcher capabilities] mutableCopy];
+        [limits addEntriesFromDictionary:[IUAElementQuery locatorLimits]];
+        limits[@"recordingStepLimit"] = @(IUARecorder.shared.stepLimit);
+        limits[@"performanceTimelineLimit"] = @(IUAPerfSampler.shared.timelineLimit);
+        limits[@"performanceMarkLimit"] = @(IUAPerfSampler.shared.markLimit);
+        limits[@"maxComparePixels"] = @([IUAScreenshotService maxComparePixels]);
+        limits[@"maxIncomingMessageBytes"] = @(8 * 1024 * 1024);
+        finish(YES, @{
+            @"agent" : @"IUIAuto",
+            @"version" : [IUAConfiguration agentVersion],
+            @"protocolVersion" : @1,
+            @"frames" : @[@"text", @"binary"],
+            @"strategies" : [IUAElementQuery supportedStrategies],
+            @"waitStates" : @[@"appear", @"disappear", @"visible", @"hidden", @"enabled", @"disabled",
+                              @"selected", @"unselected", @"focused", @"unfocused"],
+            @"attributeOperators" : @[@"equals", @"contains"],
+            @"limits" : limits,
+            @"features" : @{
+                @"commandDeduplication" : @YES,
+                @"cancelQueuedCommand" : @YES,
+                @"heartbeatWatchdog" : @YES,
+                @"pickerSelection" : @YES,
+                @"visualDiffRect" : @YES,
+                @"pixelTolerance" : @YES,
+                @"accessibilityAudit" : @YES,
+            },
+        }, nil);
     });
 
     simple(@"wait", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
@@ -710,6 +869,11 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
         finish(YES, @{@"windows" : [IUAViewIntrospector viewTreeJSONWithMaxDepth:maxDepth]}, nil);
     });
 
+    simple(@"accessibility_audit", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
+        NSUInteger maxIssues = (NSUInteger)MIN(MAX([cmd integerParam:@"maxIssues" default:200], 1), 500);
+        finish(YES, [IUAElementQuery accessibilityAuditWithMaxIssues:maxIssues], nil);
+    });
+
     simple(@"element_info", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
         NSString *identifier = [cmd stringParam:@"identifier"];
         if (identifier.length == 0) {
@@ -739,7 +903,7 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
         }
         NSArray<UIView *> *views = [IUAElementQuery findViewsUsing:using value:value];
         NSInteger start = index < 0 ? MAX((NSInteger)views.count + index, 0) : index;
-        NSInteger limit = MAX([cmd integerParam:@"limit" default:100], 0);
+        NSInteger limit = MIN(MAX([cmd integerParam:@"limit" default:100], 0), 500);
         finish(YES, [IUAElementQuery elementsJSONForViews:views start:start limit:limit using:using value:value], nil);
     });
 
@@ -902,9 +1066,56 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
             finish(YES, @{@"focused" : attrs[@"focused"]}, nil);
             return;
         }
+        if ([action isEqualToString:@"get_picker_selection"]) {
+            if (![view isKindOfClass:[UIPickerView class]]) {
+                finish(NO, nil, [NSString stringWithFormat:@"%@ 不是 UIPickerView", displayName]);
+                return;
+            }
+            finish(YES, @{@"selections" : IUAPickerSelectionJSON((UIPickerView *)view)}, nil);
+            return;
+        }
+        if ([action isEqualToString:@"select_picker_row"]) {
+            if (![view isKindOfClass:[UIPickerView class]]) {
+                finish(NO, nil, [NSString stringWithFormat:@"%@ 不是 UIPickerView", displayName]);
+                return;
+            }
+            UIPickerView *picker = (UIPickerView *)view;
+            NSInteger component = [cmd integerParam:@"component" default:0];
+            NSInteger components = picker.dataSource ? [picker.dataSource numberOfComponentsInPickerView:picker] : 0;
+            if (component < 0 || component >= components) {
+                finish(NO, nil, [NSString stringWithFormat:@"picker component 越界: %ld（共 %ld）", (long)component, (long)components]);
+                return;
+            }
+            NSInteger rowCount = [picker.dataSource pickerView:picker numberOfRowsInComponent:component];
+            NSInteger previous = [picker selectedRowInComponent:component];
+            NSInteger row = [cmd integerParam:@"row" default:-1];
+            if (row < 0) {
+                NSString *order = [[cmd stringParam:@"order"] lowercaseString] ?: @"next";
+                if ([order isEqualToString:@"first"]) row = 0;
+                else if ([order isEqualToString:@"last"]) row = rowCount - 1;
+                else if ([order isEqualToString:@"previous"]) row = MAX(previous - 1, 0);
+                else row = MIN(previous + 1, rowCount - 1);
+            }
+            if (rowCount == 0 || row < 0 || row >= rowCount) {
+                finish(NO, nil, [NSString stringWithFormat:@"picker row 越界: %ld（共 %ld）", (long)row, (long)rowCount]);
+                return;
+            }
+            [picker selectRow:row inComponent:component animated:NO];
+            if ([picker.delegate respondsToSelector:@selector(pickerView:didSelectRow:inComponent:)]) {
+                [picker.delegate pickerView:picker didSelectRow:row inComponent:component];
+            }
+            finish(YES, @{@"component" : @(component), @"row" : @(row),
+                          @"changed" : @(row != previous),
+                          @"selections" : IUAPickerSelectionJSON(picker)}, nil);
+            return;
+        }
         if ([action isEqualToString:@"scroll_to"] || [action isEqualToString:@"scroll_to_visible"]) {
-            [self ensureViewVisible:view];
-            finish(YES, @{@"scrolledTo" : displayName, @"element" : attrs}, nil);
+            BOOL visible = [self ensureViewVisible:view];
+            NSMutableDictionary *out = [NSMutableDictionary dictionary];
+            out[@"scrolledTo"] = displayName;
+            out[@"visible"] = @(visible);
+            out[@"element"] = attrs;
+            finish(visible, out, visible ? nil : @"元素不在可滚动容器内，无法进入可视区");
             return;
         }
         if ([action isEqualToString:@"scroll_to_top"] || [action isEqualToString:@"scroll_to_bottom"]) {
@@ -985,16 +1196,68 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
             finish(NO, nil, locatorError);
             return;
         }
-        BOOL disappearing = [[cmd stringParam:@"state"] isEqualToString:@"disappear"];
+        NSString *state = IUACanonicalWaitState([cmd stringParam:@"state"]);
+        if (!IUAIsValidWaitState(state)) {
+            finish(NO, nil, [NSString stringWithFormat:@"wait_for_element: 不支持的 state=%@（可选 appear/disappear/visible/hidden/enabled/disabled/selected/unselected/focused/unfocused）", [cmd stringParam:@"state"] ?: @""]);
+            return;
+        }
         double timeout = MIN(MAX([cmd floatParam:@"timeout" default:10], 0.5), 60);
         [self waitForElementUsing:using
                             value:value
                             index:index
-                      disappearing:disappearing
+                            state:state
                           deadline:[NSDate dateWithTimeIntervalSinceNow:timeout]
                             waited:0
                           interval:0.3
                         completion:finish];
+    });
+
+    simple(@"wait_for_attribute", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
+        NSString *using = nil, *value = nil;
+        NSInteger index = 0;
+        if (!IUAResolveLocatorParams(cmd.params, &using, &value, &index)) {
+            finish(NO, nil, @"wait_for_attribute 需要元素定位参数");
+            return;
+        }
+        NSString *locatorError = nil;
+        if (!IUAValidateLocator(using, value, &locatorError)) {
+            finish(NO, nil, locatorError);
+            return;
+        }
+        NSString *attribute = [[cmd stringParam:@"attribute"] lowercaseString];
+        if (attribute.length == 0) {
+            finish(NO, nil, @"wait_for_attribute 需要 params.attribute");
+            return;
+        }
+        NSString *matchOperator = [[cmd stringParam:@"operator"] lowercaseString] ?: @"equals";
+        if ([matchOperator isEqualToString:@"equal"] || [matchOperator isEqualToString:@"等于"]) {
+            matchOperator = @"equals";
+        } else if ([matchOperator isEqualToString:@"包含"]) {
+            matchOperator = @"contains";
+        }
+        if (![matchOperator isEqualToString:@"equals"] && ![matchOperator isEqualToString:@"contains"]) {
+            finish(NO, nil, [NSString stringWithFormat:@"wait_for_attribute: operator 须为 equals/contains，实际 %@", matchOperator]);
+            return;
+        }
+        id rawExpected = [cmd paramForKey:@"expected" default:nil];
+        if (!rawExpected) rawExpected = [cmd paramForKey:@"text" default:nil];
+        if (![rawExpected isKindOfClass:[NSString class]]) {
+            finish(NO, nil, @"wait_for_attribute 需要字符串参数 params.expected");
+            return;
+        }
+        NSString *expected = rawExpected;
+        double timeout = MIN(MAX([cmd floatParam:@"timeout" default:10], 0.5), 60);
+        double interval = MIN(MAX([cmd floatParam:@"interval" default:0.25], 0.05), 2.0);
+        [self waitForAttributeUsing:using
+                              value:value
+                              index:index
+                          attribute:attribute
+                           operator:matchOperator
+                           expected:expected
+                           deadline:[NSDate dateWithTimeIntervalSinceNow:timeout]
+                             waited:0
+                           interval:interval
+                         completion:finish];
     });
 
     // ---- 视觉回归：与基线图逐像素对比 ----
@@ -1004,10 +1267,17 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
             finish(NO, nil, @"screenshot_compare 需要 params.baseline（基线 PNG 的 base64）");
             return;
         }
-        CGFloat threshold = [cmd floatParam:@"thresholdPercent" default:1.0];
-        NSDictionary *result = [IUAScreenshotService compareWithBaselineBase64:baseline thresholdPercent:threshold];
+        CGFloat threshold = MIN(MAX([cmd floatParam:@"thresholdPercent" default:1.0], 0), 100);
+        NSUInteger tolerance = (NSUInteger)MIN(MAX([cmd integerParam:@"pixelTolerance" default:24], 0), 255);
+        NSDictionary *result = [IUAScreenshotService compareWithBaselineBase64:baseline
+                                                               thresholdPercent:threshold
+                                                                 pixelTolerance:tolerance];
         if (!result) {
             finish(NO, nil, @"对比失败（截图或基线解码失败）");
+            return;
+        }
+        if (result[@"error"]) {
+            finish(NO, result, [NSString stringWithFormat:@"图像像素超过安全上限（最多 16MP）: %@", result[@"error"]]);
             return;
         }
         if ([result[@"sizeMismatch"] boolValue]) {
@@ -1027,8 +1297,27 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
 
     // ---- 录制：真机手工操作一遍，自动生成可回放脚本 ----
     simple(@"record_start", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
+        BOOL alreadyRecording = IUARecorder.shared.isRecording;
         [IUARecorder.shared startRecording];
-        finish(YES, @{@"recording" : @YES}, nil);
+        finish(YES, @{@"recording" : @YES, @"paused" : @(IUARecorder.shared.isPaused),
+                      @"alreadyRecording" : @(alreadyRecording),
+                      @"stepLimit" : @(IUARecorder.shared.stepLimit)}, nil);
+    });
+
+    simple(@"record_pause", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
+        BOOL changed = [IUARecorder.shared pauseRecording];
+        finish(changed, @{@"recording" : @(IUARecorder.shared.isRecording),
+                          @"paused" : @(IUARecorder.shared.isPaused),
+                          @"steps" : @(IUARecorder.shared.stepCount)},
+               changed ? nil : @"当前不在录制中或已暂停");
+    });
+
+    simple(@"record_resume", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
+        BOOL changed = [IUARecorder.shared resumeRecording];
+        finish(changed, @{@"recording" : @(IUARecorder.shared.isRecording),
+                          @"paused" : @(IUARecorder.shared.isPaused),
+                          @"steps" : @(IUARecorder.shared.stepCount)},
+               changed ? nil : @"当前不在录制中或未暂停");
     });
 
     simple(@"record_stop", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
@@ -1037,7 +1326,11 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
             finish(NO, nil, @"当前不在录制中");
             return;
         }
-        finish(YES, @{@"steps" : steps, @"count" : @(steps.count)}, nil);
+        finish(YES, @{@"steps" : steps, @"count" : @(steps.count),
+                      @"paused" : @NO,
+                      @"stepLimit" : @(IUARecorder.shared.stepLimit),
+                      @"droppedSteps" : @(IUARecorder.shared.droppedStepCount),
+                      @"truncated" : @(IUARecorder.shared.droppedStepCount > 0)}, nil);
     });
 
     simple(@"record_cancel", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
@@ -1047,16 +1340,32 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
 
     simple(@"record_status", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
         finish(YES, @{@"recording" : @(IUARecorder.shared.isRecording),
-                      @"steps" : @(IUARecorder.shared.stepCount)}, nil);
+                      @"paused" : @(IUARecorder.shared.isPaused),
+                      @"steps" : @(IUARecorder.shared.stepCount),
+                      @"stepLimit" : @(IUARecorder.shared.stepLimit),
+                      @"droppedSteps" : @(IUARecorder.shared.droppedStepCount)}, nil);
     });
 
     // ---- 性能采样：App 进程内 CPU/内存/FPS（与宿主侧 xctrace 互补，任何环境可用）----
     simple(@"perf_start", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
-        double interval = [cmd floatParam:@"interval" default:0.5];
+        double interval = MIN(MAX([cmd floatParam:@"interval" default:0.5], 0.1), 5.0);
         BOOL started = [IUAPerfSampler.shared startSamplingWithInterval:interval];
-        finish(started ? YES : NO,
-               @{@"sampling" : @YES, @"interval" : @(interval)},
+        finish(started,
+               @{@"sampling" : @(started), @"interval" : @(interval),
+                 @"markLimit" : @(IUAPerfSampler.shared.markLimit)},
                started ? nil : @"已有采样在进行中");
+    });
+
+    simple(@"perf_mark", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
+        NSString *label = [cmd stringParam:@"label"] ?: [cmd stringParam:@"name"];
+        NSDictionary *mark = [IUAPerfSampler.shared markWithLabel:label ?: @""];
+        if (!mark) {
+            NSString *error = !IUAPerfSampler.shared.isSampling ? @"当前没有采样在进行"
+                : label.length == 0 ? @"perf_mark 需要非空 params.label" : @"标记名称无效或数量已达上限";
+            finish(NO, nil, error);
+            return;
+        }
+        finish(YES, mark, nil);
     });
 
     simple(@"perf_stop", ^(IUACommand *cmd, void (^finish)(BOOL, NSDictionary *, NSString *)) {
@@ -1087,14 +1396,20 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
             finish(NO, nil, @"wait_for 需要 params.identifier");
             return;
         }
-        BOOL waitForDisappear = [[cmd stringParam:@"state"] isEqualToString:@"disappear"];
+        NSString *state = IUACanonicalWaitState([cmd stringParam:@"state"]);
+        if (!IUAIsValidWaitState(state)) {
+            finish(NO, nil, [NSString stringWithFormat:@"wait_for: 不支持的 state=%@", [cmd stringParam:@"state"] ?: @""]);
+            return;
+        }
         double timeout = MIN(MAX([cmd floatParam:@"timeout" default:10], 0.5), 60);
-        [self waitForIdentifier:identifier
-                    disappearing:waitForDisappear
-                        deadline:[NSDate dateWithTimeIntervalSinceNow:timeout]
-                          waited:0
-                        interval:0.3
-                       completion:finish];
+        [self waitForElementUsing:@"accessibility id"
+                            value:identifier
+                            index:0
+                            state:state
+                          deadline:[NSDate dateWithTimeIntervalSinceNow:timeout]
+                            waited:0
+                          interval:0.3
+                        completion:finish];
     });
 
     // ---- 滚动到指定元素可见（显式导航；tap 已内置自动滚动，此指令用于主动定位）----
@@ -1105,8 +1420,9 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
             finish(NO, nil, [NSString stringWithFormat:@"scroll_to: 找不到 view: identifier=%@", identifier]);
             return;
         }
-        [self ensureViewVisible:view];
-        finish(YES, @{@"scrolledTo" : identifier}, nil);
+        BOOL visible = [self ensureViewVisible:view];
+        finish(visible, @{@"scrolledTo" : identifier, @"visible" : @(visible)},
+               visible ? nil : @"scroll_to: 元素不在可滚动容器内，无法进入可视区");
     });
 
     // ---- 按键：回车/删除/退格/任意字符（不依赖系统键盘 UI 是否显示）----
@@ -1183,6 +1499,14 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
                           @"requested" : IUAOrientationString()}, nil);
             return;
         }
+        NSString *normalized = [requested stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].uppercaseString;
+        if ([requested isEqualToString:@"横屏"] || [requested isEqualToString:@"横向"]) normalized = @"LANDSCAPE";
+        if ([requested isEqualToString:@"竖屏"] || [requested isEqualToString:@"纵向"]) normalized = @"PORTRAIT";
+        if (![normalized isEqualToString:@"LANDSCAPE"] && ![normalized isEqualToString:@"PORTRAIT"]) {
+            finish(NO, nil, [NSString stringWithFormat:@"orientation 仅支持 PORTRAIT/LANDSCAPE，实际 %@", requested]);
+            return;
+        }
+        requested = normalized;
         NSString *before = IUAOrientationString();
         IUASetOrientationString(requested);
         // requestGeometryUpdate 是异步的，稍等一帧再读实际方向
@@ -1516,27 +1840,32 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
     }];
 }
 
-/// wait_for_element 轮询：支持任意定位策略，不阻塞 UI
+/// 元素状态轮询：支持任意定位策略，不阻塞 UI
 - (void)waitForElementUsing:(NSString *)using
                       value:(NSString *)value
                       index:(NSInteger)index
-                disappearing:(BOOL)disappearing
+                      state:(NSString *)state
                     deadline:(NSDate *)deadline
                       waited:(NSTimeInterval)waited
                     interval:(NSTimeInterval)interval
                   completion:(void (^)(BOOL, NSDictionary *, NSString *))finish {
-    BOOL exists = ([IUAElementQuery findViewUsing:using value:value index:index] != nil);
-    if (disappearing ? !exists : exists) {
+    UIView *view = [IUAElementQuery findViewUsing:using value:value index:index];
+    if (IUAWaitStateMatches(state, view)) {
+        NSString *resultState = [state isEqualToString:@"appear"] ? @"appeared"
+            : [state isEqualToString:@"disappear"] ? @"disappeared" : state;
         finish(YES, @{@"using" : using,
                       @"value" : value,
                       @"index" : @(index),
-                      @"state" : disappearing ? @"disappeared" : @"appeared",
+                      @"state" : resultState,
+                      @"requestedState" : state,
                       @"waited" : @(round(waited * 10) / 10)}, nil);
         return;
     }
     if ([NSDate.date compare:deadline] != NSOrderedAscending) {
-        finish(NO, nil, [NSString stringWithFormat:@"wait_for_element: %.1fs 内元素 %@=%@ 未%@",
-                         waited, using, value, disappearing ? @"消失" : @"出现"]);
+        finish(NO, @{@"using" : using, @"value" : value, @"index" : @(index),
+                     @"state" : state, @"waited" : @(round(waited * 10) / 10)},
+               [NSString stringWithFormat:@"wait_for_element: %.1fs 内元素 %@=%@ 未达到状态 %@",
+                waited, using, value, state]);
         return;
     }
     __weak typeof(self) weakSelf = self;
@@ -1544,65 +1873,84 @@ static BOOL IUAValidateLocator(NSString *using, NSString *value, NSString * __au
                    dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         [strongSelf waitForElementUsing:using value:value index:index
-                           disappearing:disappearing deadline:deadline
+                                  state:state deadline:deadline
                                  waited:waited + interval interval:interval
                              completion:finish];
     });
 }
 
-/// wait_for 轮询：主线程 dispatch_after 链，不阻塞 UI
-- (void)waitForIdentifier:(NSString *)identifier
-              disappearing:(BOOL)disappearing
-                  deadline:(NSDate *)deadline
-                    waited:(NSTimeInterval)waited
-                  interval:(NSTimeInterval)interval
-                 completion:(void (^)(BOOL, NSDictionary *, NSString *))finish {
-    BOOL exists = ([IUAViewIntrospector findViewWithIdentifier:identifier] != nil);
-    if (disappearing ? !exists : exists) {
-        finish(YES, @{@"identifier" : identifier,
-                      @"state" : disappearing ? @"disappeared" : @"appeared",
-                      @"waited" : @(round(waited * 10) / 10)}, nil);
+/// 文本/属性条件轮询：元素尚未出现时继续等待，属性名非法时立即失败
+- (void)waitForAttributeUsing:(NSString *)using
+                        value:(NSString *)value
+                        index:(NSInteger)index
+                    attribute:(NSString *)attribute
+                     operator:(NSString *)matchOperator
+                     expected:(NSString *)expected
+                     deadline:(NSDate *)deadline
+                       waited:(NSTimeInterval)waited
+                     interval:(NSTimeInterval)interval
+                   completion:(void (^)(BOOL, NSDictionary *, NSString *))finish {
+    UIView *view = [IUAElementQuery findViewUsing:using value:value index:index];
+    id rawActual = view ? [IUAElementQuery attributeForView:view name:attribute] : nil;
+    if (view && !rawActual) {
+        finish(NO, nil, [NSString stringWithFormat:@"unknown attribute: %@", attribute]);
+        return;
+    }
+    NSString *actual = IUATextForAttributeValue(rawActual);
+    BOOL matched = view && ([matchOperator isEqualToString:@"contains"]
+        ? [actual containsString:expected] : [actual isEqualToString:expected]);
+    NSMutableDictionary<NSString *, id> *details = [@{
+        @"using" : using, @"value" : value, @"index" : @(index),
+        @"attribute" : attribute, @"operator" : matchOperator,
+        @"expected" : expected, @"actual" : actual,
+        @"found" : @(view != nil), @"waited" : @(round(waited * 10) / 10),
+    } mutableCopy];
+    if (matched) {
+        details[@"state"] = @"matched";
+        finish(YES, details, nil);
         return;
     }
     if ([NSDate.date compare:deadline] != NSOrderedAscending) {
-        finish(NO, nil, [NSString stringWithFormat:@"wait_for: %.1fs 内元素 %@ 未%@",
-                         waited, identifier, disappearing ? @"消失" : @"出现"]);
+        finish(NO, details, [NSString stringWithFormat:
+            @"wait_for_attribute: %.1fs 内 %@=%@ 的属性 %@ 未%@ \"%@\"（实际 \"%@\"）",
+            waited, using, value, attribute,
+            [matchOperator isEqualToString:@"contains"] ? @"包含" : @"等于", expected, actual]);
         return;
     }
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        [strongSelf waitForIdentifier:identifier
-                          disappearing:disappearing
-                              deadline:deadline
-                                waited:waited + interval
-                              interval:interval
-                             completion:finish];
+        [strongSelf waitForAttributeUsing:using value:value index:index
+                                attribute:attribute operator:matchOperator expected:expected
+                                 deadline:deadline waited:waited + interval
+                                 interval:interval completion:finish];
     });
 }
 
 /// 中心点不在可视 window 内（含状态栏上方）时，滚动最近的 UIScrollView 祖先使其可见
-- (void)ensureViewVisible:(UIView *)view {
+- (BOOL)ensureViewVisible:(UIView *)view {
     UIWindow *window = view.window ?: [IUAViewIntrospector keyWindow];
-    if (!window) {
-        return;
-    }
+    if (!window) return NO;
     CGPoint center = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds))
                                  toView:window];
+    if (!isfinite(center.x) || !isfinite(center.y)) return NO;
     if (CGRectContainsPoint(window.bounds, center) && center.y >= 44 && center.y <= window.bounds.size.height - 20) {
-        return; // 已在可视区（留出状态栏/底部 Home 指示条余量）
+        return YES; // 已在可视区（留出状态栏/底部 Home 指示条余量）
     }
     UIView *ancestor = view.superview;
     while (ancestor && ![ancestor isKindOfClass:[UIScrollView class]]) {
         ancestor = ancestor.superview;
     }
-    if ([ancestor isKindOfClass:[UIScrollView class]]) {
-        UIScrollView *scrollView = (UIScrollView *)ancestor;
-        CGRect rectInView = [view convertRect:view.bounds toView:scrollView];
-        [scrollView scrollRectToVisible:rectInView animated:NO];
-        IUALogInfo(@"元素不在可视区，已滚动 UIScrollView 使其可见（中心 y=%.0f）", center.y);
-    }
+    if (![ancestor isKindOfClass:[UIScrollView class]]) return NO;
+    UIScrollView *scrollView = (UIScrollView *)ancestor;
+    CGRect rectInView = [view convertRect:view.bounds toView:scrollView];
+    [scrollView scrollRectToVisible:rectInView animated:NO];
+    [scrollView layoutIfNeeded];
+    center = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)) toView:window];
+    IUALogInfo(@"元素不在可视区，已滚动 UIScrollView 使其可见（中心 y=%.0f）", center.y);
+    return isfinite(center.x) && isfinite(center.y) && CGRectContainsPoint(window.bounds, center) &&
+        center.y >= 44 && center.y <= window.bounds.size.height - 20;
 }
 
 #pragma mark - 上行发送

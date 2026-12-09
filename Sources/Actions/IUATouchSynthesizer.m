@@ -27,8 +27,13 @@ SOFTWARE.
 #import "IUARecorder.h"
 #import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
+#import <math.h>
 
 NSString *const IUATouchSynthesizerErrorDomain = @"IUATouchSynthesizerErrorDomain";
+
+static BOOL IUAIsFinitePoint(CGPoint point) {
+    return isfinite(point.x) && isfinite(point.y);
+}
 
 #pragma mark - 私有 setter 调用工具（候选方法名逐个探测，兼容 iOS 13+ 各版本）
 
@@ -185,6 +190,10 @@ static BOOL IUASendMsgObject(id target, NSArray<NSString *> *names, id object) {
 #pragma mark - 对外动作
 
 - (void)tapAtPoint:(CGPoint)point tapCount:(NSUInteger)tapCount completion:(nullable IUATouchCompletion)completion {
+    if (!IUAIsFinitePoint(point)) {
+        if (completion) completion([self errorWithText:@"tap: 坐标必须是有限数值"]);
+        return;
+    }
     tapCount = MAX(tapCount, 1);
     [self performTapCycleAtPoint:point tapCount:tapCount completion:^(NSError *error) {
         if (!error && tapCount > 1) {
@@ -227,6 +236,10 @@ static BOOL IUASendMsgObject(id target, NSArray<NSString *> *names, id object) {
 }
 
 - (void)longPressAtPoint:(CGPoint)point duration:(NSTimeInterval)duration completion:(nullable IUATouchCompletion)completion {
+    if (!IUAIsFinitePoint(point) || !isfinite(duration)) {
+        if (completion) completion([self errorWithText:@"long_press: 坐标和时长必须是有限数值"]);
+        return;
+    }
     duration = MIN(MAX(duration, 0.1), 30.0);
 
     UIWindow *window = [self targetWindow];
@@ -264,6 +277,10 @@ static BOOL IUASendMsgObject(id target, NSArray<NSString *> *names, id object) {
 }
 
 - (void)swipeFromPoint:(CGPoint)from toPoint:(CGPoint)to duration:(NSTimeInterval)duration completion:(nullable IUATouchCompletion)completion {
+    if (!IUAIsFinitePoint(from) || !IUAIsFinitePoint(to) || !isfinite(duration)) {
+        if (completion) completion([self errorWithText:@"swipe: 坐标和时长必须是有限数值"]);
+        return;
+    }
     duration = MIN(MAX(duration, 0.05), 10.0);
 
     UIWindow *window = [self targetWindow];
@@ -314,6 +331,10 @@ static BOOL IUASendMsgObject(id target, NSArray<NSString *> *names, id object) {
 }
 
 - (void)pinchAtCenter:(CGPoint)center fromRadius:(CGFloat)startRadius toRadius:(CGFloat)endRadius duration:(NSTimeInterval)duration completion:(nullable IUATouchCompletion)completion {
+    if (!IUAIsFinitePoint(center) || !isfinite(startRadius) || !isfinite(endRadius) || !isfinite(duration)) {
+        if (completion) completion([self errorWithText:@"pinch: 坐标、半径和时长必须是有限数值"]);
+        return;
+    }
     duration = MIN(MAX(duration, 0.1), 10.0);
     startRadius = MAX(startRadius, 1.0);
     endRadius = MAX(endRadius, 0.0);

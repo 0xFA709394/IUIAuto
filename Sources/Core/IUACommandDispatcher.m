@@ -25,10 +25,18 @@ SOFTWARE.
 #import "IUACommandDispatcher.h"
 #import "IUALogger.h"
 
+static const NSUInteger kIUAMaxPendingCommands = 100;
+static const NSUInteger kIUAMaxCompletedCommands = 128;
+static const NSUInteger kIUAMaxCachedResultBytes = 64 * 1024;
+
 @interface IUACommandDispatcher ()
 @property (nonatomic, strong) NSMutableDictionary<NSString *, IUAActionHandler> *handlers;
 @property (nonatomic, strong) NSMutableArray<IUACommand *> *pendingCommands;
-@property (nonatomic, strong) NSMutableArray<void (^)(IUACommandResult *)> *pendingCompletions;
+@property (nonatomic, strong, nullable) IUACommand *executingCommand;
+@property (nonatomic, strong) NSMutableSet<NSString *> *activeCommandIds;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<void (^)(IUACommandResult *)> *> *completionListeners;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, IUACommandResult *> *completedResults;
+@property (nonatomic, strong) NSMutableArray<NSString *> *completedCommandIds;
 @property (nonatomic, assign) BOOL executing;
 @end
 
@@ -38,7 +46,10 @@ SOFTWARE.
     if (self = [super init]) {
         _handlers = [NSMutableDictionary dictionary];
         _pendingCommands = [NSMutableArray array];
-        _pendingCompletions = [NSMutableArray array];
+        _activeCommandIds = [NSMutableSet set];
+        _completionListeners = [NSMutableDictionary dictionary];
+        _completedResults = [NSMutableDictionary dictionary];
+        _completedCommandIds = [NSMutableArray array];
     }
     return self;
 }
@@ -54,6 +65,12 @@ SOFTWARE.
     return [self.handlers.allKeys sortedArrayUsingSelector:@selector(compare:)];
 }
 
+- (NSDictionary<NSString *, id> *)capabilities {
+    return @{@"queueCapacity" : @(kIUAMaxPendingCommands),
+             @"completedCommandLimit" : @(kIUAMaxCompletedCommands),
+             @"maxCachedResultBytes" : @(kIUAMaxCachedResultBytes)};
+}
+
 NSString *const IUACommandDispatcherBusyDidChangeNotification = @"IUACommandDispatcherBusyDidChangeNotification";
 
 - (void)postBusyChange:(BOOL)busy {
@@ -63,10 +80,103 @@ NSString *const IUACommandDispatcherBusyDidChangeNotification = @"IUACommandDisp
 }
 
 - (void)dispatchCommand:(IUACommand *)command completion:(void (^)(IUACommandResult *result))completion {
+    if (!command) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        void (^listener)(IUACommandResult *) = completion ?: ^(IUACommandResult *result) {};
+        IUACommandResult *cached = self.completedResults[command.commandId];
+        if (cached) {
+            listener(cached);
+            return;
+        }
+        if ([self.completedCommandIds containsObject:command.commandId]) {
+            listener([IUACommandResult resultForCommand:command ok:NO data:nil
+                    errorText:@"duplicate command id: original result is too large to replay" elapsed:0]);
+            return;
+        }
+        if ([self.activeCommandIds containsObject:command.commandId]) {
+            [self.completionListeners[command.commandId] addObject:listener];
+            return;
+        }
+        if (self.pendingCommands.count >= kIUAMaxPendingCommands) {
+            listener([IUACommandResult resultForCommand:command ok:NO
+                    data:@{@"queueCapacity" : @(kIUAMaxPendingCommands)}
+                    errorText:[NSString stringWithFormat:@"command queue full (capacity=%lu)", (unsigned long)kIUAMaxPendingCommands]
+                    elapsed:0]);
+            return;
+        }
+        [self.activeCommandIds addObject:command.commandId];
+        self.completionListeners[command.commandId] = [NSMutableArray arrayWithObject:[listener copy]];
         [self.pendingCommands addObject:command];
-        [self.pendingCompletions addObject:completion];
         [self drainOnMainThread];
+    });
+}
+
+- (IUACommandResult *)completeCommand:(IUACommand *)command
+                                   ok:(BOOL)ok
+                                 data:(nullable NSDictionary<NSString *, id> *)data
+                            errorText:(nullable NSString *)errorText
+                              elapsed:(NSTimeInterval)elapsed {
+    IUACommandResult *result = [IUACommandResult resultForCommand:command ok:ok data:data errorText:errorText elapsed:elapsed];
+    NSUInteger estimatedBytes = [result.jsonDictionary description].length;
+    if (estimatedBytes <= kIUAMaxCachedResultBytes) {
+        self.completedResults[command.commandId] = result;
+    }
+    [self.completedCommandIds addObject:command.commandId];
+    if (self.completedCommandIds.count > kIUAMaxCompletedCommands) {
+        NSString *expiredId = self.completedCommandIds.firstObject;
+        [self.completedCommandIds removeObjectAtIndex:0];
+        [self.completedResults removeObjectForKey:expiredId];
+    }
+
+    NSArray<void (^)(IUACommandResult *)> *listeners = [self.completionListeners[command.commandId] copy];
+    [self.completionListeners removeObjectForKey:command.commandId];
+    [self.activeCommandIds removeObject:command.commandId];
+    for (void (^listener)(IUACommandResult *) in listeners) {
+        listener(result);
+    }
+    return result;
+}
+
+- (void)statusWithCompletion:(void (^)(NSDictionary<NSString *, id> *status))completion {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!completion) return;
+        completion(@{
+            @"executing" : @(self.executing),
+            @"executingCommandId" : self.executingCommand.commandId ?: @"",
+            @"executingAction" : self.executingCommand.action ?: @"",
+            @"queuedCount" : @(self.pendingCommands.count),
+            @"queuedCommandIds" : [self.pendingCommands valueForKey:@"commandId"],
+            @"queueCapacity" : @(kIUAMaxPendingCommands),
+            @"cachedResultCount" : @(self.completedResults.count),
+        });
+    });
+}
+
+- (void)cancelQueuedCommandWithId:(NSString *)commandId
+                       completion:(void (^)(NSDictionary<NSString *, id> *status))completion {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!completion) return;
+        if (commandId.length == 0) {
+            completion(@{@"commandId" : @"", @"status" : @"invalid", @"cancelled" : @NO});
+            return;
+        }
+        if ([self.executingCommand.commandId isEqualToString:commandId]) {
+            completion(@{@"commandId" : commandId, @"status" : @"executing", @"cancelled" : @NO});
+            return;
+        }
+        NSUInteger index = [self.pendingCommands indexOfObjectPassingTest:^BOOL(IUACommand *command, NSUInteger idx, BOOL *stop) {
+            return [command.commandId isEqualToString:commandId];
+        }];
+        if (index != NSNotFound) {
+            IUACommand *command = self.pendingCommands[index];
+            [self.pendingCommands removeObjectAtIndex:index];
+            [self completeCommand:command ok:NO data:@{@"status" : @"cancelled"}
+                        errorText:@"cancelled before execution" elapsed:0];
+            completion(@{@"commandId" : commandId, @"status" : @"cancelled", @"cancelled" : @YES});
+            return;
+        }
+        NSString *status = [self.completedCommandIds containsObject:commandId] ? @"completed" : @"not_found";
+        completion(@{@"commandId" : commandId, @"status" : status, @"cancelled" : @NO});
     });
 }
 
@@ -82,17 +192,15 @@ NSString *const IUACommandDispatcherBusyDidChangeNotification = @"IUACommandDisp
     }
 
     IUACommand *command = self.pendingCommands.firstObject;
-    void (^completion)(IUACommandResult *) = self.pendingCompletions.firstObject;
     [self.pendingCommands removeObjectAtIndex:0];
-    [self.pendingCompletions removeObjectAtIndex:0];
+    self.executingCommand = command;
 
     IUAActionHandler handler = self.handlers[command.action];
     if (!handler) {
         IUALogWarn(@"未注册的动作: %@（可用: %@）", command.action, [self registeredActions]);
-        IUACommandResult *result = [IUACommandResult resultForCommand:command ok:NO data:nil
-                                                            errorText:[NSString stringWithFormat:@"unknown action: %@", command.action]
-                                                               elapsed:0];
-        completion(result);
+        [self completeCommand:command ok:NO data:nil
+                    errorText:[NSString stringWithFormat:@"unknown action: %@", command.action] elapsed:0];
+        self.executingCommand = nil;
         dispatch_async(dispatch_get_main_queue(), ^{ [self drainOnMainThread]; });
         return;
     }
@@ -115,11 +223,9 @@ NSString *const IUACommandDispatcherBusyDidChangeNotification = @"IUACommandDisp
         NSTimeInterval elapsed = CFAbsoluteTimeGetCurrent() - start;
         IUALogInfo(@"指令 %@(%@) %@ 耗时 %.0fms", command.commandId, command.action, ok ? @"成功" : @"失败", elapsed * 1000);
 
-        IUACommandResult *result = [IUACommandResult resultForCommand:command ok:ok data:data
-                                                            errorText:errorMessage elapsed:elapsed];
-        completion(result);
-
         __strong typeof(weakSelf) strongSelf = weakSelf;
+        [strongSelf completeCommand:command ok:ok data:data errorText:errorMessage elapsed:elapsed];
+        strongSelf.executingCommand = nil;
         strongSelf.executing = NO;
         [strongSelf postBusyChange:NO];
         // 异步展开下一条，避免大量同步完成的指令造成递归栈增长

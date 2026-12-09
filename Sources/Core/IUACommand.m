@@ -24,8 +24,29 @@ SOFTWARE.
 
 #import "IUACommand.h"
 #import "IUAConfiguration.h"
+#import <math.h>
+#import <limits.h>
 
 NSErrorDomain const IUACommandErrorDomain = @"IUACommandErrorDomain";
+
+static BOOL IUAParseFiniteDouble(id value, double *result) {
+    double number = 0;
+    if ([value isKindOfClass:[NSNumber class]]) {
+        number = [value doubleValue];
+    } else if ([value isKindOfClass:[NSString class]]) {
+        NSString *text = [(NSString *)value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (text.length == 0) return NO;
+        const char *cString = text.UTF8String;
+        char *end = NULL;
+        number = strtod(cString, &end);
+        if (!end || end == cString || *end != '\0') return NO;
+    } else {
+        return NO;
+    }
+    if (!isfinite(number)) return NO;
+    if (result) *result = number;
+    return YES;
+}
 
 @implementation IUACommand
 
@@ -50,15 +71,24 @@ NSErrorDomain const IUACommandErrorDomain = @"IUACommandErrorDomain";
         return nil;
     }
 
+    id params = dict[@"params"];
+    if (params && params != [NSNull null] && ![params isKindOfClass:[NSDictionary class]]) {
+        if (error) {
+            *error = [NSError errorWithDomain:IUACommandErrorDomain code:-3
+                                     userInfo:@{NSLocalizedDescriptionKey : @"params 必须是 JSON 对象"}];
+        }
+        return nil;
+    }
+
     IUACommand *command = [[self alloc] init];
     command.commandId = commandId;
     command.action = action;
     if ([dict[@"params"] isKindOfClass:[NSDictionary class]]) {
         command.params = dict[@"params"];
     }
-    if ([dict[@"timeout"] isKindOfClass:[NSNumber class]]) {
-        command.timeout = MIN(MAX([(NSNumber *)dict[@"timeout"] doubleValue], 0.1),
-                              [IUAConfiguration maxCommandTimeout]);
+    double timeout = 0;
+    if (IUAParseFiniteDouble(dict[@"timeout"], &timeout)) {
+        command.timeout = MIN(MAX(timeout, 0.1), [IUAConfiguration maxCommandTimeout]);
     } else {
         command.timeout = [IUAConfiguration defaultCommandTimeout];
     }
@@ -68,7 +98,8 @@ NSErrorDomain const IUACommandErrorDomain = @"IUACommandErrorDomain";
         double seconds = [command floatParam:@"seconds" default:0.5];
         command.timeout = MIN(MAX(command.timeout, seconds + 1.0), [IUAConfiguration maxCommandTimeout]);
     } else if ([command.action isEqualToString:@"wait_for"] ||
-               [command.action isEqualToString:@"wait_for_element"]) {
+               [command.action isEqualToString:@"wait_for_element"] ||
+               [command.action isEqualToString:@"wait_for_attribute"]) {
         double seconds = [command floatParam:@"timeout" default:10];
         command.timeout = MIN(MAX(command.timeout, seconds + 1.0), [IUAConfiguration maxCommandTimeout]);
     }
@@ -81,25 +112,16 @@ NSErrorDomain const IUACommandErrorDomain = @"IUACommandErrorDomain";
 }
 
 - (CGFloat)floatParam:(NSString *)key default:(CGFloat)defaultValue {
-    id value = [self paramForKey:key default:nil];
-    if ([value isKindOfClass:[NSNumber class]]) {
-        return [(NSNumber *)value floatValue];
-    }
-    if ([value isKindOfClass:[NSString class]]) {
-        return [(NSString *)value floatValue];
-    }
-    return defaultValue;
+    double value = 0;
+    return IUAParseFiniteDouble([self paramForKey:key default:nil], &value) ? (CGFloat)value : defaultValue;
 }
 
 - (NSInteger)integerParam:(NSString *)key default:(NSInteger)defaultValue {
-    id value = [self paramForKey:key default:nil];
-    if ([value isKindOfClass:[NSNumber class]]) {
-        return [(NSNumber *)value integerValue];
-    }
-    if ([value isKindOfClass:[NSString class]]) {
-        return [(NSString *)value integerValue];
-    }
-    return defaultValue;
+    double value = 0;
+    if (!IUAParseFiniteDouble([self paramForKey:key default:nil], &value)) return defaultValue;
+    if (value >= (double)NSIntegerMax) return NSIntegerMax;
+    if (value <= (double)NSIntegerMin) return NSIntegerMin;
+    return (NSInteger)value;
 }
 
 - (NSString * _Nullable)stringParam:(NSString *)key {

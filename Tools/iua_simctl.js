@@ -54,17 +54,35 @@ async function defaultRun(args, timeoutSec = 30, envOverride = null) {
 /** 默认录屏进程：SIGINT 结束（simctl 需要 SIGINT 才会正确 finalize 视频文件） */
 function defaultSpawnVideo(args) {
   const child = spawn('xcrun', ['simctl', ...args], { env: simctlEnv(), stdio: 'ignore' });
+  let exited = false;
+  let stopPromise = null;
+  child.on('error', () => { exited = true; });
+  child.once('exit', () => { exited = true; });
   return {
     stop() {
-      return new Promise((resolveStop) => {
+      if (stopPromise) return stopPromise;
+      stopPromise = new Promise((resolveStop) => {
         let settled = false;
-        const done = () => { if (!settled) { settled = true; resolveStop(); } };
-        // SIGINT 无响应时依次升级 SIGTERM / SIGKILL，保证一定能停下
-        const killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 10000);
-        const termTimer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } }, 3500);
-        child.once('exit', () => { clearTimeout(killTimer); clearTimeout(termTimer); done(); });
+        let termTimer = null;
+        let killTimer = null;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(killTimer);
+          clearTimeout(termTimer);
+          resolveStop();
+        };
+        killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 10000);
+        termTimer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } }, 3500);
+        child.once('exit', done);
+        child.once('error', done);
+        if (exited || child.exitCode !== null || child.signalCode) {
+          done();
+          return;
+        }
         try { child.kill('SIGINT'); } catch { done(); }
       });
+      return stopPromise;
     },
   };
 }
@@ -449,14 +467,18 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
 
   async function pullFile(udid, path) {
     const target = await resolveDevicePath(udid, path);
-    let data;
+    let stats;
     try {
-      data = readFileSync(target.path);
-    } catch {
+      stats = statSync(target.path);
+      if (!stats.isFile()) throw fail('invalid', `不是文件: ${path}`);
+      checkSize(stats.size);
+      const data = readFileSync(target.path);
+      checkSize(data.length);
+      return data.toString('base64');
+    } catch (error) {
+      if (error?.kind) throw error;
       throw fail('not-found', `no such file: ${path}`);
     }
-    checkSize(data.length);
-    return data.toString('base64');
   }
 
   async function pullFolder(udid, path) {
@@ -471,9 +493,8 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
     const zipPath = join(tmpdir(), `iua-pull-${randomUUID()}.zip`);
     try {
       await execFileAsync('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', target.path, zipPath]);
-      const data = readFileSync(zipPath);
-      checkSize(data.length);
-      return data.toString('base64');
+      checkSize(statSync(zipPath).size);
+      return readFileSync(zipPath).toString('base64');
     } finally {
       rmSync(zipPath, { force: true });
     }
@@ -485,7 +506,13 @@ export function createSimctl({ run = defaultRun, spawnVideo = defaultSpawnVideo,
   async function startRecording(udid) {
     if (recording) throw fail('busy', '录屏已在进行中（同一会话只允许一路），请先 stopRecordingScreen');
     const videoPath = join(tmpdir(), `iua-rec-${randomUUID()}.mp4`);
-    const handle = spawnVideo(['io', udid, 'recordVideo', '--force', videoPath]);
+    let handle;
+    try {
+      handle = spawnVideo(['io', udid, 'recordVideo', '--force', videoPath]);
+    } catch (error) {
+      rmSync(videoPath, { force: true });
+      throw fail('device', `录屏进程启动失败: ${error?.message || error}`);
+    }
     recording = { handle, videoPath, udid, startedAt: Date.now() };
     log(`录屏开始: ${videoPath}`);
     return { videoPath };

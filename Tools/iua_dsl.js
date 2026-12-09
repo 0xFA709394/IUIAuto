@@ -28,9 +28,23 @@ const ALIASES = {
   '清空': 'clear', 'clear': 'clear',
   '滑动': 'swipe', 'swipe': 'swipe',
   '上滑': 'swipeup', '下滑': 'swipedown', '左滑': 'swipeleft', '右滑': 'swiperight',
-  '等待出现': 'waitappear', '等待消失': 'waitdisappear', '滚动到': 'scrollto',
+  '等待出现': 'waitappear', 'wait-appear': 'waitappear',
+  '等待消失': 'waitdisappear', 'wait-disappear': 'waitdisappear',
+  '等待显示': 'waitvisible', '等待可见': 'waitvisible', 'wait-visible': 'waitvisible',
+  '等待隐藏': 'waithidden', '等待不可见': 'waithidden', 'wait-hidden': 'waithidden',
+  '等待可用': 'waitenabled', 'wait-enabled': 'waitenabled',
+  '等待不可用': 'waitdisabled', 'wait-disabled': 'waitdisabled',
+  '等待选中': 'waitselected', 'wait-selected': 'waitselected',
+  '等待取消选中': 'waitunselected', 'wait-unselected': 'waitunselected',
+  '等待聚焦': 'waitfocused', 'wait-focused': 'waitfocused',
+  '等待失焦': 'waitunfocused', 'wait-unfocused': 'waitunfocused',
+  '等待文本': 'waittext', 'wait-text': 'waittext',
+  '等待属性': 'waitattr', 'wait-attr': 'waitattr', 'wait-attribute': 'waitattr',
+  '滚动到': 'scrollto',
   '滚动到顶': 'scrolltop', '回到顶部': 'scrolltop', 'scrolltop': 'scrolltop', 'scroll-to-top': 'scrolltop',
   '滚动到底': 'scrollbottom', '到底部': 'scrollbottom', 'scrollbottom': 'scrollbottom', 'scroll-to-bottom': 'scrollbottom',
+  '保存变量': 'savevar', 'save-var': 'savevar', 'save-variable': 'savevar',
+  '无障碍检查': 'accessaudit', 'accessibility-audit': 'accessaudit', 'accessibilityaudit': 'accessaudit',
   '断言值': 'avalue', 'assert-value': 'avalue',
   '断言外观': 'alook', 'assert-look': 'alook', 'assert-appearance': 'alook',
   '捏合': 'pinch', 'pinch': 'pinch',
@@ -57,6 +71,9 @@ const ALIASES = {
   '弹窗': 'alert', 'alert': 'alert',
   '摇一摇': 'shake', 'shake': 'shake',
   '应用状态': 'appstate', 'app-state': 'appstate', 'appstate': 'appstate',
+  '性能开始': 'perfstart', 'perf-start': 'perfstart',
+  '性能标记': 'perfmark', 'perf-mark': 'perfmark',
+  '性能结束': 'perfstop', 'perf-stop': 'perfstop',
 };
 
 // 定位表达式前缀 → Appium 定位策略
@@ -113,13 +130,13 @@ export function locatorToText(params = {}) {
   return prefix ? `${prefix}=${value}` : String(value);
 }
 
-const isNumber = (s) => s !== '' && !isNaN(+s);
+const isNumber = (s) => s !== '' && Number.isFinite(+s);
 
 /**
  * 解析脚本文本为步骤数组。每个步骤：
  *   { type:'action', action, params, line }        → 下发给 App
  *   { type:'assert', kind, identifier, value, line } → 本地断言
- * 支持块语法：`循环 N` … `结束循环`（编译期展开为重复步骤，N 上限 100）
+ * 支持块语法：`循环 N` … `结束循环`（N≤100、嵌套≤16、展开后≤10000 步）
  * 解析失败时 throw Error（含行号）。
  */
 /** DSL 变量替换：${ts}/${date}/${uuid}/${rand-N}/${env.XXX} */
@@ -136,8 +153,9 @@ export function expandVariables(text) {
   };
   return text
     .replace(/\$\{rand-(\d+)\}/g, (_, n) => {
+      const length = Math.min(Number(n), 256);
       let s = '';
-      for (let i = 0; i < +n; i++) s += Math.floor(Math.random() * 10);
+      for (let i = 0; i < length; i++) s += Math.floor(Math.random() * 10);
       return s;
     })
     .replace(/\$\{ts\}/g, vars.ts)
@@ -146,16 +164,44 @@ export function expandVariables(text) {
     .replace(/\$\{env\.([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, k) => process.env[k] ?? '');
 }
 
-/** 按空白切分参数，支持用单/双引号包住含空格的定位表达式 */
-function splitArgs(text) {
+function isQuoteDelimiter(text, index) {
+  return text[index] === '"' || index === 0 || !/[\p{L}\p{N}_]/u.test(text[index - 1]);
+}
+
+function stripComment(text) {
+  let quote = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length && ['"', "'", '\\'].includes(text[i + 1])) {
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = 0;
+    } else if ((ch === '"' || ch === "'") && isQuoteDelimiter(text, i)) {
+      quote = ch;
+    } else if (ch === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
+      return text.slice(0, i);
+    }
+  }
+  return text;
+}
+
+/** 按空白切分参数，支持引号与反斜杠转义 */
+function splitArgs(text, lineNo) {
   const args = [];
   let current = '';
   let quote = 0;
-  for (const ch of text) {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length && ['"', "'", '\\'].includes(text[i + 1])) {
+      current += text[++i];
+      continue;
+    }
     if (quote) {
       if (ch === quote) quote = 0;
       else current += ch;
-    } else if (ch === '"' || ch === "'") {
+    } else if ((ch === '"' || ch === "'") && isQuoteDelimiter(text, i)) {
       quote = ch;
     } else if (/\s/.test(ch)) {
       if (current) { args.push(current); current = ''; }
@@ -163,35 +209,106 @@ function splitArgs(text) {
       current += ch;
     }
   }
+  if (quote) throw new Error(`第 ${lineNo} 行: 引号未闭合`);
   if (current) args.push(current);
   return args;
 }
 
-export function parseScript(text) {
-  text = expandVariables(text);
+function tailAfterArgs(text, count) {
+  let index = 0;
+  for (let token = 0; token < count; token++) {
+    while (index < text.length && /\s/.test(text[index])) index++;
+    let quote = 0;
+    for (; index < text.length; index++) {
+      const ch = text[index];
+      if (ch === '\\' && index + 1 < text.length && ['"', "'", '\\'].includes(text[index + 1])) {
+        index++;
+        continue;
+      }
+      if (quote) {
+        if (ch === quote) quote = 0;
+      } else if ((ch === '"' || ch === "'") && isQuoteDelimiter(text, index)) {
+        quote = ch;
+      } else if (/\s/.test(ch)) {
+        break;
+      }
+    }
+  }
+  return text.slice(index).trim();
+}
+
+function unquoteArg(text) {
+  const trimmed = text.trim();
+  if (trimmed.length >= 2 && ((trimmed[0] === '"' && trimmed.at(-1) === '"') ||
+      (trimmed[0] === "'" && trimmed.at(-1) === "'"))) {
+    return trimmed.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+  }
+  return trimmed;
+}
+
+export function parseScript(text, options = {}) {
+  const { expand = true, allowRetry = true } = options;
+  if (expand) text = expandVariables(text);
   const steps = [];
   const loopStack = [];  // { count, bodyStart: steps.length 快照用数组 }
   const loopBodies = []; // 与 loopStack 平行：每层循环体的独立步骤数组
   const lines = text.split('\n');
   const MAX_LOOP = 100;
+  const MAX_LOOP_DEPTH = 16;
+  const MAX_EXPANDED_STEPS = 10000;
 
   lines.forEach((raw, i) => {
     const lineNo = i + 1;
-    const line = raw.replace(/#.*$/, '').trim(); // 去注释
+    const line = stripComment(raw).trim();
     if (!line) return;
     const sp = line.indexOf(' ');
     const cmdWord = (sp === -1 ? line : line.slice(0, sp)).toLowerCase();
     const rest = sp === -1 ? '' : line.slice(sp + 1).trim();
-    const args = rest ? splitArgs(rest) : [];
+    const args = rest ? splitArgs(rest, lineNo) : [];
+    // 步骤路由：循环体内进入当前循环体数组，否则进入顶层步骤
+    const emit = (s) => {
+      const target = loopBodies.length ? loopBodies[loopBodies.length - 1] : steps;
+      if (target.length >= MAX_EXPANDED_STEPS) {
+        throw new Error(`第 ${lineNo} 行: 脚本超过 ${MAX_EXPANDED_STEPS} 步上限`);
+      }
+      target.push(s);
+    };
+
+    if (cmdWord === '重试' || cmdWord === 'retry') {
+      if (!allowRetry) throw new Error(`第 ${lineNo} 行: 重试命令不能嵌套`);
+      const maxAttempts = Number(args[0]);
+      if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
+        throw new Error(`第 ${lineNo} 行: 重试次数须为 1~5 的整数（含首次执行）`);
+      }
+      const hasInterval = isNumber(args[1]);
+      const interval = hasInterval ? +args[1] : 0.5;
+      if (interval < 0 || interval > 10) {
+        throw new Error(`第 ${lineNo} 行: 重试间隔须为 0~10 秒`);
+      }
+      const inner = tailAfterArgs(rest, hasInterval ? 2 : 1);
+      if (!inner) throw new Error(`第 ${lineNo} 行: 重试 后需要一条动作或断言`);
+      const innerSteps = parseScript(inner, { expand: false, allowRetry: false });
+      if (innerSteps.length !== 1) {
+        throw new Error(`第 ${lineNo} 行: 重试仅支持展开为一步的命令（输入命令请先单独清空）`);
+      }
+      const step = innerSteps[0];
+      step.line = lineNo;
+      step.retry = { maxAttempts, interval };
+      emit(step);
+      return;
+    }
 
     // ---- 循环块语法（在别名表之前处理）----
     if (cmdWord === '循环' || cmdWord === 'loop' || cmdWord === 'repeat') {
-      const count = parseInt(args[0], 10);
+      const count = Number(args[0]);
       if (!Number.isInteger(count) || count < 1) {
         throw new Error(`第 ${lineNo} 行: 循环 需要正整数次数（如: 循环 3）`);
       }
       if (count > MAX_LOOP) {
         throw new Error(`第 ${lineNo} 行: 循环次数 ${count} 超过上限 ${MAX_LOOP}（防误写死循环）`);
+      }
+      if (loopStack.length >= MAX_LOOP_DEPTH) {
+        throw new Error(`第 ${lineNo} 行: 循环嵌套超过上限 ${MAX_LOOP_DEPTH} 层`);
       }
       loopStack.push({ count, line: lineNo });
       loopBodies.push([]);
@@ -204,14 +321,15 @@ export function parseScript(text) {
       }
       const body = loopBodies.pop();
       const target = loopBodies.length > 0 ? loopBodies[loopBodies.length - 1] : steps;
+      const expandedCount = body.length * frame.count;
+      if (expandedCount > MAX_EXPANDED_STEPS || target.length + expandedCount > MAX_EXPANDED_STEPS) {
+        throw new Error(`第 ${lineNo} 行: 循环展开后超过 ${MAX_EXPANDED_STEPS} 步上限`);
+      }
       for (let n = 0; n < frame.count; n++) {
         for (const s of body) target.push(s);
       }
       return;
     }
-
-    // 步骤路由：循环体内进入当前循环体数组，否则进入顶层步骤
-    const emit = (s) => (loopBodies.length ? loopBodies[loopBodies.length - 1].push(s) : steps.push(s));
 
     const canonical = ALIASES[cmdWord];
     if (!canonical) throw new Error(`第 ${lineNo} 行: 未知命令 "${cmdWord}"`);
@@ -315,9 +433,11 @@ export function parseScript(text) {
         emit(action('swipe', params, lineNo));
         break;
       }
-      case 'waitappear': case 'waitdisappear': {
+      case 'waitappear': case 'waitdisappear': case 'waitvisible': case 'waithidden':
+      case 'waitenabled': case 'waitdisabled': case 'waitselected': case 'waitunselected':
+      case 'waitfocused': case 'waitunfocused': {
         if (!args[0]) throw new Error(`第 ${lineNo} 行: ${cmdWord} 需要 identifier [超时秒]`);
-        const state = canonical === 'waitappear' ? 'appear' : 'disappear';
+        const state = canonical.slice(4);
         const params = { state, timeout: 10 };
         if (isNumber(args[1])) params.timeout = Math.min(+args[1], 60);
         const loc = parseLocatorExpression(args[0]);
@@ -326,6 +446,34 @@ export function parseScript(text) {
         } else {
           emit(action('wait_for', { identifier: args[0], ...params }, lineNo));
         }
+        break;
+      }
+      case 'waittext': case 'waitattr': {
+        const textMode = canonical === 'waittext';
+        const operatorIndex = textMode ? 1 : 2;
+        const opWord = args[operatorIndex];
+        const matchOperator = { '包含': 'contains', 'contains': 'contains', '等于': 'equals', 'equals': 'equals', 'equal': 'equals' }[opWord];
+        if (!args[0] || (!textMode && !args[1]) || !matchOperator) {
+          throw new Error(`第 ${lineNo} 行: ${cmdWord} 参数格式应为 ${textMode ? '<定位> 包含|等于 <文本>' : '<定位> <属性> 包含|等于 <值>'} [超时秒]`);
+        }
+        let expected = tailAfterArgs(rest, operatorIndex + 1);
+        let timeout = 10;
+        const trailingTimeout = expected.match(/^(.*\S)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))$/);
+        if (trailingTimeout && Number.isFinite(+trailingTimeout[2])) {
+          expected = trailingTimeout[1].trim();
+          timeout = Math.min(Math.max(+trailingTimeout[2], 0.5), 60);
+        }
+        expected = unquoteArg(expected);
+        if (!expected && matchOperator === 'contains') {
+          throw new Error(`第 ${lineNo} 行: ${cmdWord} 的包含内容不能为空`);
+        }
+        if (!expected && !/["']\s*$/.test(rest)) {
+          throw new Error(`第 ${lineNo} 行: ${cmdWord} 需要等待的${textMode ? '文本' : '属性值'}`);
+        }
+        const loc = locatorFromToken(args[0]);
+        emit(action('wait_for_attribute', {
+          ...loc, attribute: textMode ? 'text' : args[1], operator: matchOperator, expected, timeout,
+        }, lineNo));
         break;
       }
       case 'scrollto': {
@@ -339,6 +487,19 @@ export function parseScript(text) {
         const loc = args[0] ? locatorFromToken(args[0]) : { using: 'class name', value: 'UIScrollView', index: 0 };
         const actionName = canonical === 'scrolltop' ? 'scroll_to_top' : 'scroll_to_bottom';
         emit(action('element_action', { ...loc, action: actionName }, lineNo));
+        break;
+      }
+      case 'accessaudit':
+        emit(action('accessibility_audit', {
+          maxIssues: isNumber(args[0]) ? Math.min(Math.max(+args[0], 1), 500) : 200,
+        }, lineNo));
+        break;
+      case 'savevar': {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0] || '') || !args[1]) {
+          throw new Error(`第 ${lineNo} 行: 保存变量 需要 <名称> <定位> [属性]`);
+        }
+        emit({ type: 'variable', name: args[0], locator: locatorFromToken(args[1]),
+               attribute: args[2] || 'text', line: lineNo });
         break;
       }
       case 'avalue': {
@@ -361,7 +522,9 @@ export function parseScript(text) {
         // 断言外观 <名称> [阈值%]：视觉回归（基线不存在时自动建立）
         if (!args[0]) throw new Error(`第 ${lineNo} 行: 断言外观 需要 基线名称 [阈值%]`);
         emit({ type: 'look', name: args[0],
-               threshold: isNumber(args[1]) ? +args[1] : 1.0, line: lineNo });
+               threshold: isNumber(args[1]) ? Math.min(Math.max(+args[1], 0), 100) : 1.0,
+               pixelTolerance: isNumber(args[2]) ? Math.min(Math.max(+args[2], 0), 255) : 24,
+               line: lineNo });
         break;
       }
       case 'pinch': {
@@ -376,18 +539,21 @@ export function parseScript(text) {
         emit(action('wait', { seconds: Math.min(sec, 60) }, lineNo));
         break;
       }
+      case 'perfstart':
+        emit(action('perf_start', { interval: isNumber(args[0]) ? Math.min(Math.max(+args[0], 0.1), 5) : 0.5 }, lineNo));
+        break;
+      case 'perfmark': {
+        const label = unquoteArg(rest);
+        if (!label) throw new Error(`第 ${lineNo} 行: 性能标记 需要非空名称`);
+        emit(action('perf_mark', { label }, lineNo));
+        break;
+      }
+      case 'perfstop':
+        emit(action('perf_stop', {}, lineNo));
+        break;
       case 'keyboard':
         emit(action('dismiss_keyboard', {}, lineNo));
         break;
-      case 'key': {
-        // 按键 回车/删除/A/任意字符（不依赖系统键盘 UI 是否显示）
-        const alias = { '回车': 'return', 'enter': 'return', 'return': 'return',
-                        '删除': 'delete', '退格': 'delete', 'delete': 'delete', 'backspace': 'delete' };
-        const k = args[0];
-        if (!k) throw new Error(`第 ${lineNo} 行: 按键 需要 回车/删除/任意字符`);
-        emit(action('press_key', { key: alias[k.toLowerCase()] || k, identifier: args[1] || undefined }, lineNo));
-        break;
-      }
       case 'key': {
         // 按键 回车/删除/A/任意字符（不依赖系统键盘 UI 是否显示）
         const alias = { '回车': 'return', 'enter': 'return', 'return': 'return',
@@ -491,6 +657,7 @@ export function parseScript(text) {
         const landscape = word === '横屏' || word === 'landscape' || word === '横向';
         const portrait = word === '竖屏' || word === 'portrait' || word === '纵向';
         if (!landscape && !portrait) {
+          if (args[0]) throw new Error(`第 ${lineNo} 行: 旋转 仅支持 横屏/竖屏`);
           emit(action('orientation', {}, lineNo));
         } else {
           emit(action('orientation', { orientation: landscape ? 'LANDSCAPE' : 'PORTRAIT' }, lineNo));
@@ -572,11 +739,40 @@ export function stepsToDSL(steps) {
         }
         break;
       }
+      case 'accessibility_audit':
+        lines.push(`无障碍检查 ${s.maxIssues ?? 200}`);
+        break;
+      case 'variable':
+        lines.push(`保存变量 ${s.name} ${locatorToText(s.locator)} ${s.attribute ?? 'text'}`);
+        break;
       case 'find_element':
         lines.push(`查找 ${locatorToText(s)}`);
         break;
-      case 'wait_for_element':
-        lines.push(`${s.state === 'disappear' ? '等待消失' : '等待出现'} ${locatorToText(s)} ${s.timeout ?? 10}`);
+      case 'wait_for_element': {
+        const command = {
+          appear: '等待出现', disappear: '等待消失', visible: '等待显示', hidden: '等待隐藏',
+          enabled: '等待可用', disabled: '等待不可用', selected: '等待选中',
+          unselected: '等待取消选中', focused: '等待聚焦', unfocused: '等待失焦',
+        }[s.state] || '等待出现';
+        lines.push(`${command} ${locatorToText(s)} ${s.timeout ?? 10}`);
+        break;
+      }
+      case 'wait_for_attribute': {
+        const textMode = s.attribute === 'text';
+        const expected = String(s.expected ?? '');
+        const quoted = /\s/.test(expected) || expected === '' ? `"${expected}"` : expected;
+        const command = textMode ? `等待文本 ${locatorToText(s)}` : `等待属性 ${locatorToText(s)} ${s.attribute}`;
+        lines.push(`${command} ${s.operator === 'contains' ? '包含' : '等于'} ${quoted} ${s.timeout ?? 10}`);
+        break;
+      }
+      case 'perf_start':
+        lines.push(`性能开始 ${s.interval ?? 0.5}`);
+        break;
+      case 'perf_mark':
+        lines.push(`性能标记 ${s.label ?? ''}`);
+        break;
+      case 'perf_stop':
+        lines.push('性能结束');
         break;
       case 'clipboard_set':
         lines.push(`剪贴板 设置 ${s.text ?? ''}`);
@@ -608,7 +804,7 @@ function parseLocatorAndText(rest, args) {
   }
   const quoted = rest.match(/^(["'])([\s\S]*?)\1\s+([\s\S]*)$/);
   if (quoted) {
-    return { token: quoted[2], text: quoted[3].trim() };
+    return { token: quoted[2].replace(/\\(["'\\])/g, '$1'), text: quoted[3].trim() };
   }
   const token = args[0];
   const at = rest.indexOf(token);
@@ -622,9 +818,12 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   输入 id 文本（先清空）  追加输入 id 文本        清空 id
   滑动 fx fy tx ty [秒]   捏合 cx cy r1 r2
   等待 秒                 截图 [文件名]
-  循环 N ... 结束循环     （块内步骤重复 N 次，上限 100）
+  重试 N [间隔秒] <单步命令>（含首次 N≤5，成功后立即停止）
+  循环 N ... 结束循环     （N≤100、嵌套≤16、展开后≤10000 步）
+  单/双引号可包裹参数；引号内 # 不是注释，支持反斜杠转义引号
   断言文本 id 包含|等于 文本
   断言存在 id             断言不存在 id
+  断言外观 <名称> [阈值%] [像素容差]
 
 定位表达式（把 id 换成任意策略）:
   id=btn.counter  name=登录  label=提交  text=Count: 1
@@ -636,6 +835,13 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   查找 <定位>                         输出元素属性
   断言属性 <定位> <属性> 包含|等于 值   e.g. 断言属性 id=slider.demo value 等于 50
   断言显示/断言隐藏/断言可用/断言不可用/断言选中 <定位>
+  等待出现/等待消失/等待显示/等待隐藏/等待可用/等待不可用 <定位> [秒]
+  等待选中/等待取消选中/等待聚焦/等待失焦 <定位> [秒]
+  等待文本 <定位> 包含|等于 <文本> [秒]
+  等待属性 <定位> <属性> 包含|等于 <值> [秒]
+  保存变量 <名称> <定位> [属性]（后续用 \${名称} 引用）
+  无障碍检查 [最大问题数]
+  性能开始 [间隔秒] / 性能标记 <名称> / 性能结束
   元素截图 <定位> [文件名]             页面源码 [文件名]
   滚动到顶 [定位] / 滚动到底 [定位]
   剪贴板 设置 <文本> / 剪贴板 获取      旋转 横屏|竖屏

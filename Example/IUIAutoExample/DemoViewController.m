@@ -416,7 +416,10 @@ static NSArray<NSString *> *IUA_Fruits(void) {
 
 - (void)recorderStateDidChange:(NSNotification *)notification {
     BOOL recording = [notification.userInfo[@"recording"] boolValue];
+    BOOL paused = [notification.userInfo[@"paused"] boolValue];
     self.recordBadge.hidden = !recording;
+    self.recordBadge.text = paused ? @"Ⅱ REC 已暂停" : @"● REC 录制中";
+    self.recordBadge.backgroundColor = paused ? UIColor.systemOrangeColor : UIColor.systemRedColor;
 }
 
 - (void)refreshStatus {

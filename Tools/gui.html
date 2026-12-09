@@ -302,6 +302,10 @@
         <div class="card">
           <h3>运行报告</h3>
           <div class="report-summary" id="reportSummary">尚未运行</div>
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn" onclick="downloadReport('json')">下载 JSON</button>
+            <button class="btn" onclick="downloadReport('junit')">下载 JUnit XML</button>
+          </div>
           <table id="reportTable"><thead><tr><th style="width:50px">行</th><th style="width:70px">类型</th><th style="width:46px">结果</th><th>描述</th><th>详情</th></tr></thead><tbody></tbody></table>
           <img id="failShotImg" class="fail-shot" style="display:none">
         </div>
@@ -408,6 +412,16 @@ function handle(msg) {
       toast(msg.ok ? `运行通过 ${msg.passed}/${msg.total}` : `运行失败（${msg.passed}/${msg.total}）`, msg.ok ? 'ok' : 'err');
       refreshShot(1);
       break;
+    case 'report_export': {
+      const blob = new Blob([msg.content], { type: msg.format === 'junit' ? 'application/xml' : 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = msg.filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast('报告已导出', 'ok');
+      break;
+    }
     case 'rpc_ok': toast(msg.message, 'ok'); send({ type: 'dsl_list' }); break;
     case 'rpc_error': toast(msg.error, 'err'); break;
   }
@@ -612,7 +626,7 @@ function scriptDelete() {
 function scriptRun() {
   const content = val('scriptEditor');
   if (!content.trim()) { toast('脚本为空', 'err'); return; }
-  send({ type: 'run', content,
+  send({ type: 'run', content, name: currentScript || '未保存脚本.txt',
          perf: document.getElementById('optPerf').checked,
          xctrace: document.getElementById('optXctrace').checked });
 }
@@ -705,6 +719,9 @@ async function alertAction(action) {
 }
 
 // ---------------------------------------------------------------- 报告 & 日志
+function downloadReport(format) {
+  send({ type: 'export_report', format });
+}
 function addReportRow(r) {
   const tbody = document.querySelector('#reportTable tbody');
   const tr = document.createElement('tr');

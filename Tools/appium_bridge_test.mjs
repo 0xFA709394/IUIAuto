@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppiumBridge } from './appium_bridge.js';
@@ -36,6 +36,7 @@ function createFakeApp(deviceModel = 'arm64') {
     clipboard: '',
     orientation: 'PORTRAIT',
     alertVisible: false,
+    pickerRow: 0,
     calls: [],
     lastGesture: null,
   };
@@ -103,7 +104,7 @@ function createFakeApp(deviceModel = 'arm64') {
         type: 'XCUIElementTypePickerWheel',
         name: 'picker.wheel',
         identifier: 'picker.wheel',
-        value: 'Apple',
+        value: ['Apple', 'Banana', 'Cherry', 'Grape', 'Lemon', 'Mango', 'Peach'][state.pickerRow],
         class: 'UIPickerView',
         rect: { x: 20, y: 400, width: 300, height: 150 },
         xpath: '/XCUIElementTypeWindow[1]/XCUIElementTypePickerWheel[1]',
@@ -150,6 +151,14 @@ function createFakeApp(deviceModel = 'arm64') {
         if (elementAction === 'clear') {
           state.text = '';
           return { ok: true, data: { cleared: true } };
+        }
+        if (elementAction === 'get_picker_selection') {
+          return { ok: true, data: { selections: [{ component: 0, row: state.pickerRow, rowCount: 7, title: 'Apple' }] } };
+        }
+        if (elementAction === 'select_picker_row') {
+          state.pickerRow = params.row;
+          return { ok: true, data: { component: 0, row: state.pickerRow, changed: true,
+            selections: [{ component: 0, row: state.pickerRow, rowCount: 7, title: 'Apple' }] } };
         }
         if (elementAction === 'get_attributes') {
           const list = elementsFor(params.value);
@@ -198,6 +207,22 @@ function createFakeApp(deviceModel = 'arm64') {
         }
         return { ok: false, error: '对比失败（截图或基线解码失败）' };
       }
+      case 'accessibility_audit':
+        return { ok: true, data: { totalViews: 10, interactiveViews: 2, issueCount: 2,
+          returnedCount: 1, truncated: true, maxIssues: params.maxIssues,
+          issues: [{ reason: 'missing_name', suggestion: '设置 accessibilityIdentifier', xpath: '/Window/Button' }] } };
+      case 'wait_for_element':
+        return { ok: true, data: { state: params.state ?? 'appeared', waited: 0, using: params.using, value: params.value } };
+      case 'wait_for_attribute':
+        return { ok: true, data: { state: 'matched', actual: params.expected, expected: params.expected,
+          attribute: params.attribute, operator: params.operator } };
+      case 'capabilities':
+        return { ok: true, data: {
+          protocolVersion: 1, frames: ['text', 'binary'], strategies: ['xpath'],
+          waitStates: ['visible', 'focused'], attributeOperators: ['equals', 'contains'],
+          limits: { queueCapacity: 100, maxExpressionDepth: 64 },
+          features: { pickerSelection: true },
+        } };
       case 'device_info':
         return { ok: true, data: {
           name: 'iPhone 17 Pro', systemVersion: '26.5', bundleId: 'com.iuiauto.example',
@@ -535,6 +560,17 @@ async function request(method, path, body) {
   return { status: response.status, json, headers: response.headers };
 }
 
+async function requestRaw(path, body) {
+  const response = await fetch(base + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  return { status: response.status, json: JSON.parse(text) };
+}
+
 test('GET /status', async () => {
   const r = await request('GET', '/status');
   assert.equal(r.status, 200);
@@ -576,6 +612,22 @@ test('find element (accessibility id)', async () => {
   buttonId = r.json.value[ELEMENT_KEY];
   assert.ok(buttonId);
   assert.equal(r.json.value.ELEMENT, buttonId);
+});
+
+test('malformed JSON returns WebDriver 400', async () => {
+  const r = await requestRaw(`/session/${sessionId}/element`, '{"using":');
+  assert.equal(r.status, 400);
+  assert.equal(r.json.value.error, 'invalid argument');
+  assert.match(r.json.value.message, /JSON 解析失败/);
+});
+
+test('oversized JSON returns structured 413 and bridge stays alive', async () => {
+  const body = Buffer.alloc(16 * 1024 * 1024 + 1, 32);
+  const r = await requestRaw(`/session/${sessionId}/element`, body);
+  assert.equal(r.status, 413);
+  assert.equal(r.json.value.error, 'invalid argument');
+  assert.match(r.json.value.message, /16MB/);
+  assert.equal((await request('GET', '/status')).status, 200);
 });
 
 test('find elements count', async () => {
@@ -829,6 +881,27 @@ test('simctl: push_file / pull_file / pull_folder', async () => {
   assert.equal(r.status, 400);
 });
 
+test('simctl: pullFile rejects oversized files before reading', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'iua-limit-'));
+  const file = join(dir, 'large.bin');
+  try {
+    writeFileSync(file, '');
+    truncateSync(file, 64 * 1024 * 1024 + 1);
+    const simctl = createSimctl();
+    await assert.rejects(simctl.pullFile('unused', file), (error) => error.kind === 'limit');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('simctl: recording spawn failure leaves clean state', async () => {
+  const simctl = createSimctl({
+    spawnVideo: () => { throw new Error('mock spawn failure'); },
+  });
+  await assert.rejects(simctl.startRecording('UDID'), (error) => error.kind === 'device' && /启动失败/.test(error.message));
+  assert.equal(simctl.isRecording(), false);
+});
+
 test('simctl: screen recording lifecycle', async () => {
   let r = await request('POST', `/session/${sessionId}/appium/start_recording_screen`);
   assert.equal(r.status, 200);
@@ -1058,10 +1131,11 @@ test('mobile: compareImages maps screenshot_compare', async () => {
   assert.equal(badCall.params.thresholdPercent, 1);
   // Appium 风格 0~1 阈值 → 换算为百分比
   await request('POST', `/session/${sessionId}/execute/sync`, {
-    script: 'mobile: compareImages', args: [{ firstImage: 'GOOD_BASELINE', options: { threshold: 0.02 } }],
+    script: 'mobile: compareImages', args: [{ firstImage: 'GOOD_BASELINE', options: { threshold: 0.02, pixelTolerance: 32 } }],
   });
   const scaled = [...fake.state.calls].reverse().find((c) => c.action === 'screenshot_compare');
   assert.equal(scaled.params.thresholdPercent, 2);
+  assert.equal(scaled.params.pixelTolerance, 32);
   // 缺参 → 400
   r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: compareImages', args: [{}] });
   assert.equal(r.status, 400);
@@ -1393,6 +1467,7 @@ test('mobile: selectPickerWheelValue (order/offset)', async () => {
     script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: pickerId }, order: 'next' }],
   });
   assert.equal(r.status, 200);
+  assert.equal(r.json.value.selection.row, 1, '滑动未变化时原生选择兜底到下一行');
   const swipes = fake.state.calls.filter((c) => c.action === 'swipe').slice(swipesBefore);
   assert.equal(swipes.length, 1);
   assert.equal(swipes[0].params.fromY, 475, '从 picker 中心（400+150/2）起滑');
@@ -1537,6 +1612,29 @@ test('W3C active element endpoint', async () => {
 test('mobile: execute commands', async () => {
   let r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: deviceInfo', args: [] });
   assert.equal(r.json.value.name, 'iPhone 17 Pro');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getAgentCapabilities', args: [] });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.limits.queueCapacity, 100);
+  assert.equal(r.json.value.features.pickerSelection, true);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: accessibilityAudit', args: [{ maxIssues: 1 }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.issueCount, 2);
+  assert.equal(r.json.value.returnedCount, 1);
+  assert.equal(r.json.value.issues[0].reason, 'missing_name');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: waitForElement', args: [{ element: { ELEMENT: buttonId }, state: 'visible', timeout: 2 }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.state, 'visible');
+  assert.equal(r.json.value.value, 'btn.counter');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: waitForAttribute', args: [{ using: 'accessibility id', value: 'label.counter', attribute: 'text', operator: 'contains', expected: 'Count' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.actual, 'Count');
+  assert.equal(r.json.value.operator, 'contains');
   r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: setPasteboard', args: [{ text: 'xyz' }] });
   assert.equal(r.status, 200);
   assert.equal((await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getPasteboard', args: [] })).json.value, 'xyz');

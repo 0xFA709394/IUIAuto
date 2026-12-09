@@ -38,6 +38,41 @@ NSString *const IUAElementStrategyXPath = @"xpath";
 NSString *const IUAElementStrategyPredicate = @"-ios predicate string";
 NSString *const IUAElementStrategyClassChain = @"-ios class chain";
 
+static const NSUInteger kIUALocatorMaxExpressionLength = 16 * 1024;
+static const NSUInteger kIUALocatorMaxExpressionDepth = 64;
+static const NSUInteger kIUALocatorMaxSteps = 128;
+
+static NSString *IUALocatorErrorDescription(NSString *value) {
+    if (value.length <= 200) return value ?: @"";
+    return [[value substringToIndex:200] stringByAppendingString:@"…"];
+}
+
+static NSString * _Nullable IUALocatorExpressionLimitsError(NSString *value) {
+    if (value.length > kIUALocatorMaxExpressionLength) {
+        return [NSString stringWithFormat:@"定位表达式超过 %lu 字符上限", (unsigned long)kIUALocatorMaxExpressionLength];
+    }
+    NSUInteger depth = 0;
+    unichar quote = 0;
+    for (NSUInteger i = 0; i < value.length; i++) {
+        unichar c = [value characterAtIndex:i];
+        if (quote) {
+            if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '\'' || c == '"' || c == '`') {
+            quote = c;
+        } else if (c == '(' || c == '[' || c == '{') {
+            depth += 1;
+            if (depth > kIUALocatorMaxExpressionDepth) {
+                return [NSString stringWithFormat:@"定位表达式嵌套超过 %lu 层上限", (unsigned long)kIUALocatorMaxExpressionDepth];
+            }
+        } else if (c == ')' || c == ']' || c == '}') {
+            depth = depth > 0 ? depth - 1 : 0;
+        }
+    }
+    return nil;
+}
+
 #pragma mark - 基础工具
 
 static NSString *IUATrim(NSString *text) {
@@ -238,6 +273,11 @@ static BOOL IUASelectedForView(UIView *view) {
     if ([view isKindOfClass:[UITableViewCell class]]) return ((UITableViewCell *)view).selected;
     if ([view isKindOfClass:[UICollectionViewCell class]]) return ((UICollectionViewCell *)view).selected;
     return NO;
+}
+
+static BOOL IUAInteractiveForAudit(UIView *view) {
+    return [view isKindOfClass:[UIControl class]] || [view isKindOfClass:[UITextView class]] ||
+        [view isKindOfClass:[UIPickerView class]];
 }
 
 static NSInteger IUASiblingIndex(UIView *view) {
@@ -594,7 +634,7 @@ static BOOL IUAXPathTextEquals(UIView *view, NSString *tag) {
 static NSArray<IUAXPathStep *> *IUAParseXPath(NSString *path, BOOL *ok) {
     NSString *text = IUATrim(path);
     *ok = NO;
-    if (text.length == 0) return nil;
+    if (text.length == 0 || IUALocatorExpressionLimitsError(text)) return nil;
 
     NSMutableArray<IUAXPathStep *> *steps = [NSMutableArray array];
     NSUInteger i = 0;
@@ -657,6 +697,7 @@ static NSArray<IUAXPathStep *> *IUAParseXPath(NSString *path, BOOL *ok) {
         step.predicates = predicates;
         step.index = index;
         [steps addObject:step];
+        if (steps.count > kIUALocatorMaxSteps) return nil;
 
         if (i < text.length) {
             if ([text characterAtIndex:i] != '/') return nil;
@@ -739,6 +780,7 @@ static NSArray<UIView *> *IUAEvaluateXPath(NSString *path) {
 #pragma mark - iOS Predicate String
 
 static NSPredicate * _Nullable IUACompilePredicate(NSString *format) {
+    if (IUALocatorExpressionLimitsError(format)) return nil;
     @try {
         return [NSPredicate predicateWithFormat:format];
     } @catch (NSException *exception) {
@@ -748,13 +790,8 @@ static NSPredicate * _Nullable IUACompilePredicate(NSString *format) {
 }
 
 static NSArray<UIView *> *IUAFilterByPredicate(NSArray<UIView *> *views, NSString *predicateFormat) {
-    NSPredicate *predicate = nil;
-    @try {
-        predicate = [NSPredicate predicateWithFormat:predicateFormat];
-    } @catch (NSException *exception) {
-        IUALogWarn(@"谓词编译失败: %@ (%@)", predicateFormat, exception.reason);
-        return @[];
-    }
+    NSPredicate *predicate = IUACompilePredicate(predicateFormat);
+    if (!predicate) return @[];
     NSMutableArray<UIView *> *matched = [NSMutableArray array];
     for (UIView *view in views) {
         if ([predicate evaluateWithObject:IUAAttributesForView(view)]) [matched addObject:view];
@@ -776,6 +813,7 @@ static NSArray<UIView *> *IUAFilterByPredicate(NSArray<UIView *> *views, NSStrin
 
 static NSArray<IUAChainStep *> *IUAParseClassChain(NSString *chain, BOOL *ok) {
     *ok = NO;
+    if (IUALocatorExpressionLimitsError(chain)) return nil;
     NSArray<NSString *> *segments = IUASplitTopLevel(IUATrim(chain), @"/");
     NSMutableArray<IUAChainStep *> *steps = [NSMutableArray array];
     BOOL nextDescendant = YES;
@@ -837,6 +875,7 @@ static NSArray<IUAChainStep *> *IUAParseClassChain(NSString *chain, BOOL *ok) {
         step.predicates = predicates;
         step.index = index;
         [steps addObject:step];
+        if (steps.count > kIUALocatorMaxSteps) return nil;
         nextDescendant = NO;
     }
     // XCUITest class chain 有时以 Application/AppiumAUT 虚拟根开头；我们没有对应 view，
@@ -967,6 +1006,12 @@ static UIResponder *gIUAActiveElementResponder = nil;
 
 @implementation IUAElementQuery
 
++ (NSDictionary<NSString *, id> *)locatorLimits {
+    return @{@"maxExpressionLength" : @(kIUALocatorMaxExpressionLength),
+             @"maxExpressionDepth" : @(kIUALocatorMaxExpressionDepth),
+             @"maxSteps" : @(kIUALocatorMaxSteps)};
+}
+
 + (NSArray<NSString *> *)supportedStrategies {
     return @[IUAElementStrategyAccessibilityId,
              @"id",
@@ -989,10 +1034,15 @@ static UIResponder *gIUAActiveElementResponder = nil;
             if (error) *error = @"xpath 不能为空";
             return NO;
         }
+        NSString *limitsError = IUALocatorExpressionLimitsError(value);
+        if (limitsError) {
+            if (error) *error = [NSString stringWithFormat:@"invalid xpath: %@", limitsError];
+            return NO;
+        }
         BOOL ok = NO;
         IUAParseXPath(value, &ok);
         if (!ok) {
-            if (error) *error = [NSString stringWithFormat:@"invalid xpath: %@", value];
+            if (error) *error = [NSString stringWithFormat:@"invalid xpath: %@", IUALocatorErrorDescription(value)];
             return NO;
         }
         return YES;
@@ -1003,10 +1053,15 @@ static UIResponder *gIUAActiveElementResponder = nil;
             if (error) *error = @"class chain 不能为空";
             return NO;
         }
+        NSString *limitsError = IUALocatorExpressionLimitsError(value);
+        if (limitsError) {
+            if (error) *error = [NSString stringWithFormat:@"invalid class chain: %@", limitsError];
+            return NO;
+        }
         BOOL ok = NO;
         IUAParseClassChain(value, &ok);
         if (!ok) {
-            if (error) *error = [NSString stringWithFormat:@"invalid class chain: %@", value];
+            if (error) *error = [NSString stringWithFormat:@"invalid class chain: %@", IUALocatorErrorDescription(value)];
             return NO;
         }
         return YES;
@@ -1017,10 +1072,15 @@ static UIResponder *gIUAActiveElementResponder = nil;
             if (error) *error = @"iOS predicate 不能为空";
             return NO;
         }
+        NSString *limitsError = IUALocatorExpressionLimitsError(value);
+        if (limitsError) {
+            if (error) *error = [NSString stringWithFormat:@"invalid predicate: %@", limitsError];
+            return NO;
+        }
         @try {
             (void)[NSPredicate predicateWithFormat:value];
         } @catch (NSException *exception) {
-            if (error) *error = [NSString stringWithFormat:@"invalid predicate: %@ (%@)", value, exception.reason];
+            if (error) *error = [NSString stringWithFormat:@"invalid predicate: %@ (%@)", IUALocatorErrorDescription(value), exception.reason];
             return NO;
         }
         return YES;
@@ -1145,6 +1205,75 @@ static UIResponder *gIUAActiveElementResponder = nil;
              @"value" : value ?: @"",
              @"start" : @(begin),
              @"limit" : @(maxCount)};
+}
+
++ (NSDictionary<NSString *, id> *)accessibilityAuditWithMaxIssues:(NSUInteger)maxIssues {
+    NSUInteger limit = MIN(MAX(maxIssues, 1), 500);
+    NSArray<UIView *> *views = IUAAllViews();
+    NSMutableArray<NSDictionary<NSString *, id> *> *issues = [NSMutableArray array];
+    __block NSUInteger issueCount = 0;
+    __block NSUInteger interactiveCount = 0;
+    void (^addIssue)(UIView *, NSString *, NSString *, NSString *, NSDictionary *) = ^(UIView *view, NSString *reason, NSString *severity, NSString *suggestion, NSDictionary *extra) {
+        issueCount += 1;
+        if (issues.count >= limit) return;
+        NSDictionary *attrs = IUAAttributesForView(view);
+        NSMutableDictionary *issue = [@{
+            @"reason" : reason,
+            @"severity" : severity,
+            @"suggestion" : suggestion,
+            @"type" : attrs[@"type"],
+            @"identifier" : attrs[@"identifier"],
+            @"label" : attrs[@"label"],
+            @"xpath" : attrs[@"xpath"],
+            @"rect" : attrs[@"rect"],
+        } mutableCopy];
+        if (extra) [issue addEntriesFromDictionary:extra];
+        [issues addObject:issue];
+    };
+
+    NSMutableDictionary<NSString *, NSMutableArray<UIView *> *> *identifierGroups = [NSMutableDictionary dictionary];
+    for (UIView *view in views) {
+        NSString *identifier = view.accessibilityIdentifier;
+        if (identifier.length > 0) {
+            NSMutableArray *group = identifierGroups[identifier];
+            if (!group) {
+                group = [NSMutableArray array];
+                identifierGroups[identifier] = group;
+            }
+            [group addObject:view];
+        }
+
+        BOOL interactive = IUAInteractiveForAudit(view);
+        if (interactive) interactiveCount += 1;
+        BOOL visible = IUAVisibleInWindow(view);
+        if (interactive && visible) {
+            if (IUANameForView(view).length == 0) {
+                addIssue(view, @"missing_name", @"error", @"设置 accessibilityIdentifier 或 accessibilityLabel", nil);
+            }
+            CGRect rect = IUAFrameInWindow(view);
+            if (rect.size.width < 44 || rect.size.height < 44) {
+                addIssue(view, @"small_target", @"warning", @"交互区域建议至少 44x44pt", nil);
+            }
+        }
+        if (view.isAccessibilityElement && !visible) {
+            addIssue(view, @"hidden_accessibility", @"warning", @"隐藏视图不应暴露为可访问元素", nil);
+        }
+    }
+    [identifierGroups enumerateKeysAndObjectsUsingBlock:^(NSString *identifier, NSArray<UIView *> *group, BOOL *stop) {
+        if (group.count > 1) {
+            addIssue(group.firstObject, @"duplicate_identifier", @"error", @"为每个交互元素分配唯一 accessibilityIdentifier",
+                     @{@"identifier" : identifier, @"count" : @(group.count)});
+        }
+    }];
+    return @{
+        @"totalViews" : @(views.count),
+        @"interactiveViews" : @(interactiveCount),
+        @"issueCount" : @(issueCount),
+        @"returnedCount" : @(issues.count),
+        @"truncated" : @(issueCount > issues.count),
+        @"maxIssues" : @(limit),
+        @"issues" : issues,
+    };
 }
 
 + (NSString *)pageSourceXML {

@@ -64,6 +64,8 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
 
 @interface IUARecorder ()
 @property (nonatomic, assign) BOOL recording;
+@property (nonatomic, assign) BOOL paused;
+@property (nonatomic, assign) NSUInteger droppedStepCount;
 @property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, id> *> *steps;
 /// 进行中的 touch（指针作 key，touch 对象生命周期内稳定）
 @property (nonatomic, strong) NSMutableDictionary<NSValue *, IUATouchContext *> *activeTouches;
@@ -109,9 +111,29 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
     }
     [self.steps removeAllObjects];
     [self.activeTouches removeAllObjects];
+    self.droppedStepCount = 0;
+    self.paused = NO;
     self.recording = YES;
     IUALogInfo(@"录制开始");
     [self postStateChange];
+}
+
+- (BOOL)pauseRecording {
+    if (!self.recording || self.paused) return NO;
+    self.paused = YES;
+    [self.activeTouches removeAllObjects];
+    IUALogInfo(@"录制已暂停，保留 %lu 步", (unsigned long)self.steps.count);
+    [self postStateChange];
+    return YES;
+}
+
+- (BOOL)resumeRecording {
+    if (!self.recording || !self.paused) return NO;
+    self.paused = NO;
+    [self.activeTouches removeAllObjects];
+    IUALogInfo(@"录制继续");
+    [self postStateChange];
+    return YES;
 }
 
 - (nullable NSArray<NSDictionary<NSString *, id> *> *)stopRecording {
@@ -119,8 +141,9 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
         return nil;
     }
     self.recording = NO;
+    self.paused = NO;
     [self.activeTouches removeAllObjects];
-    IUALogInfo(@"录制结束，共 %lu 步", (unsigned long)self.steps.count);
+    IUALogInfo(@"录制结束，共 %lu 步，丢弃 %lu 步", (unsigned long)self.steps.count, (unsigned long)self.droppedStepCount);
     NSArray *steps = [self.steps copy];
     [self postStateChange];
     return steps;
@@ -128,6 +151,8 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
 
 - (void)cancelRecording {
     self.recording = NO;
+    self.paused = NO;
+    self.droppedStepCount = 0;
     [self.steps removeAllObjects];
     [self.activeTouches removeAllObjects];
     IUALogInfo(@"录制已取消");
@@ -137,18 +162,23 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
 - (void)postStateChange {
     [[NSNotificationCenter defaultCenter] postNotificationName:IUARecorderStateDidChangeNotification
                                                         object:self
-                                                      userInfo:@{@"recording" : @(self.recording)}];
+                                                      userInfo:@{@"recording" : @(self.recording),
+                                                                 @"paused" : @(self.paused)}];
 }
 
 - (NSUInteger)stepCount {
     return self.steps.count;
 }
 
+- (NSUInteger)stepLimit {
+    return kIUARecorderMaxSteps;
+}
+
 #pragma mark - touch 事件处理（UIWindow sendEvent 时同步触发，真实事件必经）
 
 + (void)noteEvent:(UIEvent *)event {
     IUARecorder *recorder = [IUARecorder shared];
-    if (!recorder.recording) {
+    if (!recorder.recording || recorder.isPaused) {
         return;
     }
     if (event.type != UIEventTypeTouches) {
@@ -198,9 +228,6 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
     }
     [self.activeTouches removeObjectForKey:key];
 
-    if (self.steps.count >= kIUARecorderMaxSteps) {
-        return;
-    }
     CGPoint endLocation = [touch locationInView:nil];
     CGFloat dx = endLocation.x - context.startLocation.x;
     CGFloat dy = endLocation.y - context.startLocation.y;
@@ -254,6 +281,7 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
 
 - (void)appendStep:(NSDictionary<NSString *, id> *)step {
     if (self.steps.count >= kIUARecorderMaxSteps) {
+        self.droppedStepCount += 1;
         return;
     }
     [self.steps addObject:step];
@@ -278,7 +306,7 @@ static void IUARec_SendEvent(id receiver, SEL selector, UIEvent *event) {
 
 /// 同一输入框的连续变更合并为一步（保存最新全文）
 - (void)recordTextChange:(NSString *)text identifier:(NSString *)identifier {
-    if (!self.recording || identifier.length == 0 || ![NSThread isMainThread]) {
+    if (!self.recording || self.paused || identifier.length == 0 || ![NSThread isMainThread]) {
         return;
     }
     if (self.steps.count > 0) {
