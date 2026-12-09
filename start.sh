@@ -22,8 +22,12 @@ if ! command -v node >/dev/null; then
   echo "✗ 未安装 Node.js（https://nodejs.org 下载 LTS 版本后重试）"; exit 1
 fi
 echo "  node $(node -v)"
-if [ ! -d "$TOOLS/node_modules" ]; then
-  echo "  安装 ws 依赖…"; (cd "$TOOLS" && npm install --silent)
+NODE_MAJOR=$(node -p "Number(process.versions.node.split('.')[0])" 2>/dev/null || true)
+if ! [[ "${NODE_MAJOR:-0}" =~ ^[0-9]+$ ]] || [ "$NODE_MAJOR" -lt 18 ]; then
+  echo "✗ Node.js 版本过低，需要 18+（当前 $(node -v 2>/dev/null || echo 未知)）"; exit 1
+fi
+if [ ! -d "$TOOLS/node_modules" ] || ! (cd "$TOOLS" && node -e "require.resolve('ws')" >/dev/null 2>&1); then
+  echo "  安装/修复控制端依赖…"; (cd "$TOOLS" && npm install --silent)
 fi
 
 # 2) 模拟器（没有则自动处理；确实没有 Xcode/模拟器时给出指引后继续，仅启动控制台）
@@ -72,9 +76,18 @@ echo "  服务日志: ${GUI_LOG}（排错时查看）"
 # 5) 打开浏览器
 step "打开浏览器"
 URL="http://localhost:9900"
-if ! curl -s -o /dev/null --max-time 3 "$URL"; then
-  echo "  ⚠ 控制台未就绪，稍后手动打开 $URL"; else
+READY=0
+for _ in {1..10}; do
+  HTML=$(curl -fsS --max-time 2 "$URL" 2>/dev/null || true)
+  if [[ "$HTML" == *"IUIAuto"* ]]; then
+    READY=1; break
+  fi
+  sleep 0.5
+done
+if [ "$READY" -eq 1 ]; then
   open "$URL" 2>/dev/null || echo "  请手动打开 $URL"
+else
+  echo "  ⚠ 控制台未通过就绪检查，请查看日志后手动打开 $URL"
 fi
 
 cat <<EOF
