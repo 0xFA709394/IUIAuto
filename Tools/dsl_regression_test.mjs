@@ -174,5 +174,15 @@ assert.equal(optionalOutcome.skipped, 1);
 assert.equal(optionalOutcome.results[0].skipped, true);
 assert.equal(optionalOutcome.results[1].pass, true);
 assert.match(optionalOutcome.results[0].detail, /可选步骤已跳过/);
+const countAssert = parseScript('断言数量 class=UIButton 等于 2')[0];
+assert.equal(countAssert.kind, 'count_equals');
+assert.throws(() => parseScript('断言数量 class=UIButton 等于 -1'), /非负整数/);
+const countOutcome = await runSteps(parseScript('断言数量 class=UIButton 等于 2\n断言数量 class=UIButton 至少 1\n断言数量 class=UIButton 至多 2'),
+  async () => ({ ok: true, data: { count: 2, elements: [{}, {}] } }));
+assert.equal(countOutcome.ok, true);
+const countFail = await runSteps(parseScript('断言数量 class=UIButton 至少 3'),
+  async () => ({ ok: true, data: { count: 2, elements: [{}, {}] } }));
+assert.equal(countFail.ok, false);
+assert.match(countFail.results[0].detail, /实际数量=2/);
 
-console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/运行时变量/正则提取/资源上限）');
+console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/正则提取/数量断言）');

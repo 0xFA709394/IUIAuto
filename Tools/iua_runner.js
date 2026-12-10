@@ -231,6 +231,16 @@ async function runAssert(step, send) {
   const using = locator?.using ?? 'accessibility id';
   const locatorValue = locator?.value ?? identifier;
 
+  if (kind === 'count_equals' || kind === 'count_at_least' || kind === 'count_at_most') {
+    const r = await send('find_elements', { using, value: locatorValue }, 20);
+    if (!r.ok) return { pass: false, detail: r.error || '数量查询失败' };
+    const actual = Number(r.data?.count ?? r.data?.elements?.length ?? 0);
+    const expected = Number(value);
+    const pass = kind === 'count_equals' ? actual === expected
+      : kind === 'count_at_least' ? actual >= expected : actual <= expected;
+    return { pass, detail: `实际数量=${actual} 期望=${expected}` };
+  }
+
   if (kind === 'exists' || kind === 'missing') {
     const r = locator
       ? await send('find_element', { using, value: locatorValue }, 20)

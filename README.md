@@ -286,6 +286,7 @@ JSON 包含完整步骤、状态和性能数据；JUnit XML 使用标准 `testsu
 | 循环 N … 结束循环 | loop | `循环 5` / `结束循环`（N≤100、嵌套≤16、展开后≤10000 步） |
 | 截图 [文件] | shot | `截图 demo.png` |
 | 断言文本 id 包含/等于 文本 | assert-text | `断言文本 label.counter 包含 Count: 2` |
+| 断言数量 <定位> 等于/至少/至多 N | assert-count | `断言数量 class=UIButton 至少 3` |
 | 断言存在 id | assert-exists | `断言存在 btn.submit` |
 | 断言不存在 id | assert-missing | `断言不存在 btn.deleted` |
 

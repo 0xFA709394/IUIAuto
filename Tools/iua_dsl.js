@@ -55,6 +55,7 @@ const ALIASES = {
   '按键': 'key', 'key': 'key', 'keypress': 'key',
   '截图': 'shot', 'shot': 'shot', 'screenshot': 'shot',
   '断言文本': 'atext', 'assert-text': 'atext', 'asserttext': 'atext',
+  '断言数量': 'acount', 'assert-count': 'acount', 'assert-count-equals': 'acount',
   '断言存在': 'aexists', 'assert-exists': 'aexists', 'assertexists': 'aexists',
   '断言不存在': 'amissing', 'assert-missing': 'amissing', 'assertmissing': 'amissing',
   '查找': 'find', 'find': 'find', '查找元素': 'find',
@@ -623,6 +624,17 @@ export function parseScript(text, options = {}) {
         else emit(assert(kind, identifier, value, lineNo));
         break;
       }
+      case 'acount': {
+        const expected = Number(args[2]);
+        const kind = { '等于': 'count_equals', 'equals': 'count_equals',
+          '至少': 'count_at_least', 'atleast': 'count_at_least',
+          '至多': 'count_at_most', 'atmost': 'count_at_most' }[args[1]];
+        if (!args[0] || !kind || !Number.isInteger(expected) || expected < 0) {
+          throw new Error(`第 ${lineNo} 行: 断言数量 需要 <定位> 等于|至少|至多 <非负整数>`);
+        }
+        emit({ type: 'assert', kind, locator: locatorFromToken(args[0]), value: expected, line: lineNo });
+        break;
+      }
       case 'aexists': {
         if (!args[0]) throw new Error(`第 ${lineNo} 行: 断言存在 需要 identifier`);
         const loc = parseLocatorExpression(args[0]);
@@ -867,6 +879,7 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   单/双引号可包裹参数；引号内 # 不是注释，支持反斜杠转义引号
   断言文本 id 包含|等于 文本
   断言存在 id             断言不存在 id
+  断言数量 <定位> 等于|至少|至多 <数量>
   断言外观 <名称> [阈值%] [像素容差]
 
 定位表达式（把 id 换成任意策略）:
