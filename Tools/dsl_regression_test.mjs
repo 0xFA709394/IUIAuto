@@ -164,5 +164,15 @@ const noMatchOutcome = await runSteps(parseScript('提取变量 count label.coun
   async () => ({ ok: true, data: { text: 'Count: 42' } }));
 assert.equal(noMatchOutcome.ok, false);
 assert.match(noMatchOutcome.results[0].detail, /正则未匹配/);
+const optionalStep = parseScript('可选 点击 btn.close')[0];
+assert.equal(optionalStep.optional, true);
+const optionalOutcome = await runSteps(parseScript('可选 断言存在 missing\n探活'), async (action) => (
+  action === 'ping' ? { ok: true, data: {} } : { ok: false, error: '不存在' }
+));
+assert.equal(optionalOutcome.ok, true);
+assert.equal(optionalOutcome.skipped, 1);
+assert.equal(optionalOutcome.results[0].skipped, true);
+assert.equal(optionalOutcome.results[1].pass, true);
+assert.match(optionalOutcome.results[0].detail, /可选步骤已跳过/);
 
-console.log('DSL 回归通过（循环/定位/等待/重试/运行时变量/正则提取/性能标记/资源上限）');
+console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/运行时变量/正则提取/资源上限）');

@@ -204,13 +204,15 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       if (attempt < maxAttempts) await sleep(retryInterval);
     }
     if (!pass && maxAttempts > 1) detail = `${detail}（${maxAttempts} 次尝试均失败）`;
+    if (!pass && step.optional) detail = `可选步骤已跳过：${detail}`;
 
     const result = { index: i, total, line: step.line, kind, desc, pass, detail,
-      attempts: Math.min(attempt, maxAttempts), durationMs: Date.now() - stepStartedAt, aborted: false };
+      attempts: Math.min(attempt, maxAttempts), durationMs: Date.now() - stepStartedAt,
+      optional: !!step.optional, skipped: !!step.optional && !pass, aborted: false };
     results.push(result);
     onProgress(result);
-    if (!pass) {
-      // 失败即停（失败现场截图由调用方决定）
+    if (!pass && !result.skipped) {
+      // 必需步骤失败即停；可选步骤跳过并继续
       result.aborted = true;
       break;
     }
@@ -218,8 +220,9 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
   }
 
   const passed = results.filter((r) => r.pass).length;
-  const allPass = passed === total && total > 0;
-  return { passed, total, ok: allPass, results };
+  const skipped = results.filter((r) => r.skipped).length;
+  const allPass = total > 0 && results.length === total && results.every((r) => r.pass || r.skipped);
+  return { passed, total, skipped, ok: allPass, results };
 }
 
 async function runAssert(step, send) {

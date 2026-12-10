@@ -47,6 +47,13 @@ try {
   const emptyReport = createReport({ scriptFile: 'empty.txt', steps: [], outcome: emptyOutcome, startedAt: new Date() });
   assert.equal(emptyReport.summary.failed, 1);
   assert.match(toJUnit(emptyReport, []), /tests="1"[^>]*failures="1"/);
+  const optionalOutcome = await runSteps(parseScript('可选 断言存在 missing\n探活'), async (action) => (
+    action === 'ping' ? { ok: true } : { ok: false, error: '不存在' }
+  ));
+  const optionalReport = createReport({ scriptFile: 'optional.txt', steps: [], outcome: optionalOutcome, startedAt: new Date() });
+  assert.equal(optionalReport.summary.failed, 0);
+  assert.equal(optionalReport.summary.skipped, 1);
+  assert.match(toJUnit(optionalReport, []), /failures="0"[^>]*skipped="1"/);
   assert.equal(readdirSync(join(directory, 'nested')).some((name) => name.endsWith('.tmp')), false);
 } finally {
   rmSync(directory, { recursive: true, force: true });

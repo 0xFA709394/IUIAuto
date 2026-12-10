@@ -276,6 +276,19 @@ export function parseScript(text, options = {}) {
       target.push(s);
     };
 
+    if (cmdWord === '可选' || cmdWord === 'optional') {
+      if (!rest) throw new Error(`第 ${lineNo} 行: 可选 后需要一条动作或断言`);
+      const innerSteps = parseScript(rest, { expand: false });
+      if (innerSteps.length !== 1) {
+        throw new Error(`第 ${lineNo} 行: 可选仅支持展开为一步的命令`);
+      }
+      const step = innerSteps[0];
+      step.line = lineNo;
+      step.optional = true;
+      emit(step);
+      return;
+    }
+
     if (cmdWord === '重试' || cmdWord === 'retry') {
       if (!allowRetry) throw new Error(`第 ${lineNo} 行: 重试命令不能嵌套`);
       const maxAttempts = Number(args[0]);
@@ -848,6 +861,7 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   输入 id 文本（先清空）  追加输入 id 文本        清空 id
   滑动 fx fy tx ty [秒]   捏合 cx cy r1 r2
   等待 秒                 截图 [文件名]
+  可选 <单步命令>           （失败记为跳过并继续，可与重试组合）
   重试 N [间隔秒] <单步命令>（含首次 N≤5，成功后立即停止）
   循环 N ... 结束循环     （N≤100、嵌套≤16、展开后≤10000 步）
   单/双引号可包裹参数；引号内 # 不是注释，支持反斜杠转义引号

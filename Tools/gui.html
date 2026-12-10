@@ -411,7 +411,7 @@ function handle(msg) {
     case 'run_done':
       if (msg.error) { document.getElementById('reportSummary').innerHTML = `<span class="badge fail">失败</span> ${msg.error}`; break; }
       document.getElementById('reportSummary').innerHTML =
-        `<span class="badge ${msg.ok ? 'pass' : 'fail'}">${msg.ok ? '全部通过 ✅' : '失败 ❌'}</span> ${msg.passed}/${msg.total} 步通过`;
+        `<span class="badge ${msg.ok ? 'pass' : 'fail'}">${msg.ok ? '全部通过 ✅' : '失败 ❌'}</span> ${msg.passed}/${msg.total} 步通过${msg.skipped ? `（跳过 ${msg.skipped}）` : ''}`;
       if (msg.failShot) {
         const img = document.getElementById('failShotImg');
         img.src = msg.failShot; img.style.display = 'block';
@@ -756,7 +756,7 @@ function addReportRow(r) {
   const tr = document.createElement('tr');
   const kindText = { action: '操作', shot: '截图', assert: '断言' }[r.kind] ?? r.kind;
   tr.innerHTML = `<td>${r.line}</td><td>${kindText}</td>
-    <td class="${r.pass ? 'ok-text' : 'err-text'}">${r.pass ? '✓' : '✗'}</td>
+    <td class="${r.pass && !r.skipped ? 'ok-text' : (r.skipped ? 'inline' : 'err-text')}">${r.skipped ? '跳过' : (r.pass ? '✓' : '✗')}</td>
     <td><code>${esc(r.desc).slice(0, 80)}</code></td><td>${esc(r.detail ?? '')}</td>`;
   tbody.appendChild(tr);
 }

@@ -300,7 +300,7 @@ browserWss.on('connection', (ws) => {
               }
               saveRunReport({ scriptFile: msg.name || 'gui-script.txt', steps, outcome, startedAt,
                 performance: perfData, xctrace: xctraceResult });
-              finishRun({ passed: outcome.passed, total: outcome.total, ok: outcome.ok,
+              finishRun({ passed: outcome.passed, total: outcome.total, skipped: outcome.skipped ?? 0, ok: outcome.ok,
                           failShot, perf: perfData, xctrace: xctraceResult });
             } catch (runError) {
               if (perfOn && !perfStopped) {

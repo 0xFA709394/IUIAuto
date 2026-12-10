@@ -215,7 +215,7 @@ async function runScript() {
   }
 
   const outcome = await runSteps(steps, send,
-    (r) => console.log(`${r.pass ? '✓' : '✗'} L${String(r.line).padStart(3)} ${r.desc} ${r.pass ? '' : '— ' + r.detail}`),
+    (r) => console.log(`${r.skipped ? '↷ 跳过' : (r.pass ? '✓' : '✗')} L${String(r.line).padStart(3)} ${r.desc} ${r.pass ? '' : '— ' + r.detail}`),
     {
       shotSaver: async (file, base64) => writeFileSync(file, Buffer.from(base64, 'base64')),
       textSaver: async (file, text) => writeFileSync(file, text, 'utf8'),

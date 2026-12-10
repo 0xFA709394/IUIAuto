@@ -281,6 +281,7 @@ JSON 包含完整步骤、状态和性能数据；JUnit XML 使用标准 `testsu
 | 保存变量 <名称> <定位> [属性] | save-var | `保存变量 current label.counter text`，后续用 `${current}` 引用 |
 | 无障碍检查 [最大问题数] | accessibility-audit | `无障碍检查 50`（返回缺失名称、重复 id、隐藏元素和过小目标） |
 | 断言值 <标识> 包含/等于 值 | assert-value | `断言值 slider.demo 等于 50`（slider/switch 值） |
+| 可选 <单步命令> | optional | `可选 点击 btn.close`（失败记为跳过并继续，可与重试组合） |
 | 重试 N [间隔秒] <单步命令> | retry | `重试 3 0.5 断言存在 btn.submit`（含首次最多 3 次） |
 | 循环 N … 结束循环 | loop | `循环 5` / `结束循环`（N≤100、嵌套≤16、展开后≤10000 步） |
 | 截图 [文件] | shot | `截图 demo.png` |

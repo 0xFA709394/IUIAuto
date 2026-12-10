@@ -17,8 +17,9 @@ export function stepDescription(step = {}) {
 
 export function createReport({ scriptFile, steps = [], outcome, startedAt, finishedAt = new Date(), performance = null, xctrace = null }) {
   const results = outcome?.results ?? [];
-  const failed = results.filter((result) => !result.pass).length;
-  const skipped = Math.max((outcome?.total ?? steps.length) - results.length, 0);
+  const failed = results.filter((result) => !result.pass && !result.skipped).length;
+  const optionalSkipped = results.filter((result) => result.skipped).length;
+  const skipped = Math.max((outcome?.total ?? steps.length) - results.length, 0) + optionalSkipped;
   return {
     schemaVersion: 1,
     tool: { name: 'IUIAuto', reportFormat: 'json' },
@@ -38,7 +39,7 @@ export function createReport({ scriptFile, steps = [], outcome, startedAt, finis
       line: result.line,
       kind: result.kind,
       description: result.desc,
-      status: result.pass ? 'passed' : 'failed',
+      status: result.skipped ? 'skipped' : (result.pass ? 'passed' : 'failed'),
       attempts: result.attempts ?? 1,
       durationMs: result.durationMs ?? 0,
       detail: result.detail || null,
@@ -73,7 +74,7 @@ export function toJUnit(report, steps = []) {
     if (result && result.status === 'failed') {
       const message = result.detail || '步骤失败';
       lines.push(`    <failure message="${xmlEscape(message)}">${xmlEscape(message)}</failure>`);
-    } else if (!result) {
+    } else if (!result || result.skipped) {
       lines.push('    <skipped/>');
     }
     lines.push('  </testcase>');
