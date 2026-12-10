@@ -282,7 +282,8 @@ browserWss.on('connection', (ws) => {
                 }
               }
 
-              const outcome = await runSteps(steps, sendToApp, (r) => broadcast({ type: 'run_progress', ...r }));
+              const outcome = await runSteps(steps, sendToApp, (r) => broadcast({ type: 'run_progress', ...r }),
+                { continueOnFailure: !!msg.continueOnFailure });
 
               const perfData = perfOn ? ((await sendToApp('perf_stop')).data ?? null) : null;
               if (perfOn) perfStopped = true;

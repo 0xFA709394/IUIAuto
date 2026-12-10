@@ -284,6 +284,9 @@ wss.on('connection', async (sock) => {
   check('条件块命中 否则如果 分支', chainOutcome.ok && /第 2 个条件成立/.test(chainOutcome.results[0]?.detail ?? ''), chainOutcome.results[0]?.detail);
   const calcOutcome = await runSteps(parseScript('设置变量 n 2\n计算变量 m ${n} + 4'), send);
   check('计算变量在真机脚本中生效', calcOutcome.ok && calcOutcome.results[1]?.detail === 'm=6', calcOutcome.results[1]?.detail);
+  const continueOutcome = await runSteps(parseScript('断言存在 missing.no.such.element\n探活'), send, undefined, { continueOnFailure: true });
+  check('失败继续模式保留后续步骤', !continueOutcome.ok && continueOutcome.results.length === 2 && continueOutcome.results[1].pass,
+    `results=${continueOutcome.results.length}`);
   await alive('条件块后');
 
   const passed = results.filter(Boolean).length;

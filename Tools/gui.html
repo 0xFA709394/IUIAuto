@@ -223,6 +223,7 @@
             <button class="btn success" onclick="scriptRun()">▶ 运行</button>
             <label class="inline"><input type="checkbox" id="optPerf" checked> 性能监测(CPU/内存/FPS)</label>
             <label class="inline"><input type="checkbox" id="optXctrace"> xctrace 录制</label>
+            <label class="inline"><input type="checkbox" id="optContinue"> 失败继续</label>
           </div>
         </div>
       </div>
@@ -636,7 +637,8 @@ function scriptRun() {
   if (!content.trim()) { toast('脚本为空', 'err'); return; }
   send({ type: 'run', content, name: currentScript || '未保存脚本.txt',
          perf: document.getElementById('optPerf').checked,
-         xctrace: document.getElementById('optXctrace').checked });
+         xctrace: document.getElementById('optXctrace').checked,
+         continueOnFailure: document.getElementById('optContinue').checked });
 }
 
 // ---------------------------------------------------------------- Appium 元素 / 设备

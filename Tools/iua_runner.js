@@ -42,6 +42,7 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
   const results = [];
   const variables = Object.create(null);
   const total = steps.length;
+  const continueOnFailure = !!opts.continueOnFailure;
   if (total === 0) {
     return { passed: 0, total: 1, ok: false,
       results: [{ index: 0, total: 1, line: 0, kind: 'script', desc: '空脚本：没有可执行步骤',
@@ -67,9 +68,13 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
     results.push(result);
     notify(result);
     if (!result.pass && !result.skipped) {
-      // 必需步骤失败即停；可选步骤跳过并继续；变量替换失败同样终止
-      result.aborted = true;
-      break;
+      // 可选步骤跳过并继续；默认必需步骤失败即停，失败继续模式则记失败后继续
+      if (continueOnFailure) {
+        result.aborted = false;
+      } else {
+        result.aborted = true;
+        break;
+      }
     }
     await sleepSeconds(0.15);
   }

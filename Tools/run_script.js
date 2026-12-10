@@ -54,9 +54,11 @@ if (args[0] === '--demo-check') {
 let scriptFile = null, recordFile = null;
 let perfEnabled = false, xctraceTemplate = null, deviceUDID = null;
 let jsonReportPath = null, junitReportPath = null;
+let continueOnFailure = false;
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--perf') perfEnabled = true;
+  else if (a === '--continue' || a === '--keep-going') continueOnFailure = true;
   else if (a === '--xctrace') xctraceTemplate = 'Time Profiler';
   else if (a.startsWith('--xctrace=')) xctraceTemplate = a.slice('--xctrace='.length) || 'Time Profiler';
   else if (a.startsWith('--device=')) deviceUDID = a.slice('--device='.length);
@@ -78,7 +80,8 @@ if (!scriptFile && !recordFile) {
   console.log('      --xctrace[=模板]  同步用 xctrace 录制 .trace（默认 Time Profiler）');
   console.log('      --device=UDID     xctrace 目标设备（默认自动探测已启动的模拟器）');
   console.log('      --json-report=文件 输出完整 JSON 报告');
-  console.log('      --junit=文件       输出 JUnit XML 报告\n' + DSL_HELP);
+  console.log('      --junit=文件       输出 JUnit XML 报告');
+  console.log('      --continue        单步失败后继续执行（默认失败即停）\n' + DSL_HELP);
   process.exit(2);
 }
 
@@ -221,6 +224,7 @@ async function runScript() {
       {
         shotSaver: async (file, base64) => writeFileSync(file, Buffer.from(base64, 'base64')),
         textSaver: async (file, text) => writeFileSync(file, text, 'utf8'),
+        continueOnFailure,
       });
   } catch (error) {
     // 执行器自身异常也必须留下失败报告，便于 CI 定位

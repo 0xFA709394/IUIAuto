@@ -244,6 +244,35 @@ const flakyOutcome = await runSteps(parseScript('重试 2 0.1 探活'), async ()
 assert.equal(flakyOutcome.ok, true);
 assert.equal(flakyOutcome.results[0].attempts, 2);
 
+// 失败继续模式：单步失败不中断，报告保留全部结果且整体仍为失败
+const keepGoing = await runSteps(parseScript('断言存在 missing\n探活\n断言文本 label.x 等于 ok'), async (action, params = {}) => {
+  if (action === 'element_info') {
+    return params.identifier === 'missing' ? { ok: false, error: '不存在' } : { ok: true, data: { text: 'ok' } };
+  }
+  return { ok: true, data: {} };
+}, undefined, { continueOnFailure: true });
+assert.equal(keepGoing.ok, false);
+assert.equal(keepGoing.total, 3);
+assert.equal(keepGoing.results.length, 3);
+assert.equal(keepGoing.results[0].pass, false);
+assert.equal(keepGoing.results[0].aborted, false);
+assert.equal(keepGoing.results[1].pass, true);
+assert.equal(keepGoing.results[2].pass, true);
+
+// 默认仍是失败即停
+const failFast = await runSteps(parseScript('断言存在 missing\n探活'), async (action) => (
+  action === 'element_info' ? { ok: false, error: '不存在' } : { ok: true, data: {} }
+));
+assert.equal(failFast.results.length, 1);
+assert.equal(failFast.results[0].aborted, true);
+
+// 失败继续同样适用于变量替换失败
+const keepVar = await runSteps(parseScript('剪贴板 设置 ${missing}\n探活'), async () => ({ ok: true, data: {} }), undefined, { continueOnFailure: true });
+assert.equal(keepVar.ok, false);
+assert.equal(keepVar.results.length, 2);
+assert.equal(keepVar.results[0].pass, false);
+assert.equal(keepVar.results[1].pass, true);
+
 // 进度回调抛错不影响执行结果
 const progressOutcome = await runSteps(parseScript('探活'), async () => ({ ok: true, data: {} }), () => {
   throw new Error('UI 回调异常');
