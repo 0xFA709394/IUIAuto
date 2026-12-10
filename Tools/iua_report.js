@@ -9,6 +9,7 @@ export function stepDescription(step = {}) {
   if (step.type === 'action') return `${step.action ?? ''} ${JSON.stringify(step.params ?? {})}`;
   if (step.type === 'assert') return `断言 ${step.kind} ${step.locator?.value ?? step.identifier ?? ''} ${step.value ?? ''}`.trim();
   if (step.type === 'look') return `断言外观 ${step.name}`;
+  if (step.type === 'if') return `如果 ${stepDescription(step.condition ?? {})}`;
   if (step.type === 'shot') return `截图 ${step.file ?? ''}`;
   if (step.type === 'source') return `页面源码 ${step.file ?? ''}`;
   if (step.type === 'element_shot') return `元素截图 ${step.file ?? ''}`;

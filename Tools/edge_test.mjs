@@ -273,6 +273,15 @@ wss.on('connection', async (sock) => {
   r = await send('record_status');
   check('录制状态干净', r.ok && r.data.recording === false, JSON.stringify(r.data));
 
+  // ---- 6. 条件块（真实 App）----
+  console.log('\n── 条件块 ──');
+  const { runSteps } = await import('./iua_runner.js');
+  const ifOutcome = await runSteps(parseScript('如果 断言存在 btn.counter\n点击 btn.counter\n否则\n点击 btn.deleted\n结束如果'), send);
+  check('条件块命中 如果 分支', ifOutcome.ok && /条件成立/.test(ifOutcome.results[0]?.detail ?? ''), ifOutcome.results[0]?.detail);
+  const elseOutcome = await runSteps(parseScript('如果 断言存在 btn.deleted\n点击 btn.counter\n否则\n探活\n结束如果'), send);
+  check('条件块命中 否则 分支', elseOutcome.ok && /条件不成立/.test(elseOutcome.results[0]?.detail ?? ''), elseOutcome.results[0]?.detail);
+  await alive('条件块后');
+
   const passed = results.filter(Boolean).length;
   console.log(`\n========== 边界压测: ${passed}/${results.length} 通过 ==========`);
   process.exit(passed === results.length ? 0 : 1);

@@ -754,7 +754,7 @@ function downloadReport(format) {
 function addReportRow(r) {
   const tbody = document.querySelector('#reportTable tbody');
   const tr = document.createElement('tr');
-  const kindText = { action: '操作', shot: '截图', assert: '断言' }[r.kind] ?? r.kind;
+  const kindText = { action: '操作', shot: '截图', assert: '断言', condition: '条件' }[r.kind] ?? r.kind;
   tr.innerHTML = `<td>${r.line}</td><td>${kindText}</td>
     <td class="${r.pass && !r.skipped ? 'ok-text' : (r.skipped ? 'inline' : 'err-text')}">${r.skipped ? '跳过' : (r.pass ? '✓' : '✗')}</td>
     <td><code>${esc(r.desc).slice(0, 80)}</code></td><td>${esc(r.detail ?? '')}</td>`;

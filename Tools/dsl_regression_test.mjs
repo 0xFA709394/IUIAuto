@@ -227,4 +227,81 @@ const badRegexOutcome = await runSteps([{
 assert.equal(badRegexOutcome.ok, false);
 assert.match(badRegexOutcome.results[0].detail, /执行异常/);
 
-console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/数量与状态断言/异常隔离）');
+// ---- 条件块：如果 <断言> … [否则 …] 结束如果 ----
+const ifSteps = parseScript('如果 断言存在 btn.next\n点击 btn.next\n否则\n点击 btn.retry\n结束如果');
+assert.equal(ifSteps.length, 1);
+assert.equal(ifSteps[0].type, 'if');
+assert.equal(ifSteps[0].condition.kind, 'exists');
+assert.equal(ifSteps[0].then.length, 1);
+assert.equal(ifSteps[0].else.length, 1);
+assert.equal(parseScript('循环 2\n如果 断言存在 btn.a\n探活\n结束如果\n结束循环').length, 2);
+
+const branchLog = [];
+let elseExists = true;
+const ifSend = async (action, params = {}) => {
+  branchLog.push(`${action}:${params.identifier ?? params.value ?? ''}`);
+  if (action === 'element_info') return { ok: elseExists, data: {} };
+  return { ok: true, data: {} };
+};
+const ifTrue = await runSteps(parseScript('如果 断言存在 btn.next\n点击 btn.next\n否则\n点击 btn.retry\n结束如果'), ifSend);
+assert.equal(ifTrue.ok, true);
+assert.equal(ifTrue.total, 1);
+assert.equal(ifTrue.results[0].kind, 'condition');
+assert.match(ifTrue.results[0].detail, /条件成立/);
+assert.deepEqual(branchLog.filter((x) => x.startsWith('tap_view:')), ['tap_view:btn.next']);
+
+branchLog.length = 0;
+elseExists = false;
+const ifFalse = await runSteps(parseScript('如果 断言存在 btn.next\n点击 btn.next\n否则\n点击 btn.retry\n结束如果'), ifSend);
+assert.equal(ifFalse.ok, true);
+assert.match(ifFalse.results[0].detail, /条件不成立/);
+assert.deepEqual(branchLog.filter((x) => x.startsWith('tap_view:')), ['tap_view:btn.retry']);
+
+const noElse = await runSteps(parseScript('如果 断言存在 missing\n探活\n结束如果'), async (action) => (
+  action === 'element_info' ? { ok: false, error: '不存在' } : { ok: true, data: {} }
+));
+assert.equal(noElse.ok, true);
+assert.match(noElse.results[0].detail, /无否则分支/);
+
+// 未命中分支的变量不参与替换：else 分支里的未定义变量不能导致失败
+const lazyBranch = await runSteps(parseScript('如果 断言存在 missing\n输入 id=field.input ${undefinedVar}\n否则\n探活\n结束如果'), async (action) => (
+  action === 'element_info' ? { ok: false, error: '不存在' } : { ok: true, data: {} }
+));
+assert.equal(lazyBranch.ok, true);
+
+// 命中分支照常替换变量
+let typedText = null;
+const trueBranch = await runSteps(parseScript('设置变量 name 小明\n如果 断言存在 btn.a\n输入 id=field.input ${name}\n结束如果'), async (action, params = {}) => {
+  if (action === 'element_info') return { ok: true, data: {} };
+  if (action === 'element_action' && params.action === 'send_keys') typedText = params.text;
+  return { ok: true, data: {} };
+});
+assert.equal(trueBranch.ok, true);
+assert.equal(typedText, '小明');
+
+// 分支内步骤失败时，条件块整体失败并给出行号与原因
+const branchFail = await runSteps(parseScript('如果 断言存在 btn.a\n点击 btn.b\n结束如果\n探活'), async (action, params = {}) => {
+  if (action === 'element_info') return { ok: true, data: {} };
+  if (action === 'tap_view' && params.identifier === 'btn.b') return { ok: false, error: '元素不可点击' };
+  return { ok: true, data: {} };
+});
+assert.equal(branchFail.ok, false);
+assert.equal(branchFail.results.length, 1);
+assert.equal(branchFail.results[0].pass, false);
+assert.match(branchFail.results[0].detail, /分支第 1 步失败.*元素不可点击/);
+
+// 嵌套条件块
+const nestedIf = await runSteps(parseScript('如果 断言存在 a\n如果 断言存在 b\n探活\n结束如果\n结束如果'), async () => ({ ok: true, data: {} }));
+assert.equal(nestedIf.ok, true);
+
+assert.throws(() => parseScript('否则'), /否则 没有匹配/);
+assert.throws(() => parseScript('如果 断言存在 a\n否则\n否则\n结束如果'), /否则 重复/);
+assert.throws(() => parseScript('结束如果'), /结束如果 没有匹配/);
+assert.throws(() => parseScript('如果 断言存在 a\n探活'), /如果 未闭合/);
+assert.throws(() => parseScript('如果 点击 btn.a\n结束如果'), /单条断言/);
+assert.throws(() => parseScript('如果 断言存在 a\n循环 2\n结束如果'), /结束如果 与第 \d+ 行的 循环 不匹配/);
+assert.throws(() => parseScript('如果 断言存在 a\n结束循环'), /结束循环 与第 \d+ 行的 如果 不匹配/);
+assert.throws(() => parseScript('如果 重试 2 断言存在 a\n结束如果'), /重试命令不能嵌套/);
+assert.throws(() => parseScript(Array(17).fill('如果 断言存在 a').join('\n')), /16 层/);
+
+console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/数量与状态断言/条件块/异常隔离）');

@@ -256,11 +256,13 @@ export function parseScript(text, options = {}) {
   const { expand = true, allowRetry = true } = options;
   if (expand) text = expandVariables(text);
   const steps = [];
-  const loopStack = [];  // { count, bodyStart: steps.length 快照用数组 }
-  const loopBodies = []; // 与 loopStack 平行：每层循环体的独立步骤数组
+  // 循环与条件块共用块栈，emit 总是写入最内层块的 body
+  // 循环帧: { kind:'loop', count, line, body }
+  // 条件帧: { kind:'if', line, condition, then, else, inElse, body }
+  const blockStack = [];
   const lines = text.split('\n');
   const MAX_LOOP = 100;
-  const MAX_LOOP_DEPTH = 16;
+  const MAX_BLOCK_DEPTH = 16;
   const MAX_EXPANDED_STEPS = 10000;
 
   lines.forEach((raw, i) => {
@@ -271,9 +273,9 @@ export function parseScript(text, options = {}) {
     const cmdWord = (sp === -1 ? line : line.slice(0, sp)).toLowerCase();
     const rest = sp === -1 ? '' : line.slice(sp + 1).trim();
     const args = rest ? splitArgs(rest, lineNo) : [];
-    // 步骤路由：循环体内进入当前循环体数组，否则进入顶层步骤
+    // 步骤路由：进入最内层块（循环/条件）的 body，否则进入顶层步骤
     const emit = (s) => {
-      const target = loopBodies.length ? loopBodies[loopBodies.length - 1] : steps;
+      const target = blockStack.length ? blockStack[blockStack.length - 1].body : steps;
       if (target.length >= MAX_EXPANDED_STEPS) {
         throw new Error(`第 ${lineNo} 行: 脚本超过 ${MAX_EXPANDED_STEPS} 步上限`);
       }
@@ -317,7 +319,7 @@ export function parseScript(text, options = {}) {
       return;
     }
 
-    // ---- 循环块语法（在别名表之前处理）----
+    // ---- 块语法（在别名表之前处理）----
     if (cmdWord === '循环' || cmdWord === 'loop' || cmdWord === 'repeat') {
       const count = Number(args[0]);
       if (!Number.isInteger(count) || count < 1) {
@@ -326,27 +328,75 @@ export function parseScript(text, options = {}) {
       if (count > MAX_LOOP) {
         throw new Error(`第 ${lineNo} 行: 循环次数 ${count} 超过上限 ${MAX_LOOP}（防误写死循环）`);
       }
-      if (loopStack.length >= MAX_LOOP_DEPTH) {
-        throw new Error(`第 ${lineNo} 行: 循环嵌套超过上限 ${MAX_LOOP_DEPTH} 层`);
+      if (blockStack.length >= MAX_BLOCK_DEPTH) {
+        throw new Error(`第 ${lineNo} 行: 块（循环/如果）嵌套超过上限 ${MAX_BLOCK_DEPTH} 层`);
       }
-      loopStack.push({ count, line: lineNo });
-      loopBodies.push([]);
+      blockStack.push({ kind: 'loop', count, line: lineNo, body: [] });
       return;
     }
     if (cmdWord === '结束循环' || cmdWord === 'endloop' || cmdWord === 'end-loop') {
-      const frame = loopStack.pop();
+      const frame = blockStack[blockStack.length - 1];
       if (!frame) {
         throw new Error(`第 ${lineNo} 行: 结束循环 没有匹配的 循环 开始`);
       }
-      const body = loopBodies.pop();
-      const target = loopBodies.length > 0 ? loopBodies[loopBodies.length - 1] : steps;
-      const expandedCount = body.length * frame.count;
+      if (frame.kind !== 'loop') {
+        throw new Error(`第 ${lineNo} 行: 结束循环 与第 ${frame.line} 行的 如果 不匹配（请先写 结束如果）`);
+      }
+      blockStack.pop();
+      const target = blockStack.length ? blockStack[blockStack.length - 1].body : steps;
+      const expandedCount = frame.body.length * frame.count;
       if (expandedCount > MAX_EXPANDED_STEPS || target.length + expandedCount > MAX_EXPANDED_STEPS) {
         throw new Error(`第 ${lineNo} 行: 循环展开后超过 ${MAX_EXPANDED_STEPS} 步上限`);
       }
       for (let n = 0; n < frame.count; n++) {
-        for (const s of body) target.push(s);
+        for (const s of frame.body) target.push(s);
       }
+      return;
+    }
+    // ---- 条件块：如果 <单条断言> … [否则 …] 结束如果（运行时求值，不展开）----
+    if (cmdWord === '如果' || cmdWord === 'if') {
+      if (!rest) {
+        throw new Error(`第 ${lineNo} 行: 如果 后需要一条断言（如: 如果 断言存在 btn.next）`);
+      }
+      if (blockStack.length >= MAX_BLOCK_DEPTH) {
+        throw new Error(`第 ${lineNo} 行: 块（循环/如果）嵌套超过上限 ${MAX_BLOCK_DEPTH} 层`);
+      }
+      const innerSteps = parseScript(rest, { expand: false, allowRetry: false });
+      if (innerSteps.length !== 1 || innerSteps[0].type !== 'assert' || innerSteps[0].optional) {
+        throw new Error(`第 ${lineNo} 行: 如果 的条件必须是单条断言命令（不能是 可选/重试/块）`);
+      }
+      const condition = { ...innerSteps[0], line: lineNo };
+      const frame = { kind: 'if', line: lineNo, condition, then: [], else: [], inElse: false, body: null };
+      frame.body = frame.then;
+      blockStack.push(frame);
+      return;
+    }
+    if (cmdWord === '否则' || cmdWord === 'else') {
+      const frame = blockStack[blockStack.length - 1];
+      if (!frame || frame.kind !== 'if') {
+        throw new Error(`第 ${lineNo} 行: 否则 没有匹配的 如果`);
+      }
+      if (frame.inElse) {
+        throw new Error(`第 ${lineNo} 行: 否则 重复（第 ${frame.line} 行的 如果 已包含 否则）`);
+      }
+      frame.inElse = true;
+      frame.body = frame.else;
+      return;
+    }
+    if (cmdWord === '结束如果' || cmdWord === 'endif' || cmdWord === 'end-if') {
+      const frame = blockStack[blockStack.length - 1];
+      if (!frame) {
+        throw new Error(`第 ${lineNo} 行: 结束如果 没有匹配的 如果 开始`);
+      }
+      if (frame.kind !== 'if') {
+        throw new Error(`第 ${lineNo} 行: 结束如果 与第 ${frame.line} 行的 循环 不匹配（请先写 结束循环）`);
+      }
+      blockStack.pop();
+      const target = blockStack.length ? blockStack[blockStack.length - 1].body : steps;
+      if (target.length >= MAX_EXPANDED_STEPS) {
+        throw new Error(`第 ${lineNo} 行: 脚本超过 ${MAX_EXPANDED_STEPS} 步上限`);
+      }
+      target.push({ type: 'if', condition: frame.condition, then: frame.then, else: frame.else, line: frame.line });
       return;
     }
 
@@ -746,8 +796,11 @@ export function parseScript(text, options = {}) {
         break;
     }
   });
-  if (loopStack.length > 0) {
-    throw new Error(`第 ${loopStack[loopStack.length - 1].line} 行: 循环 未闭合（缺少 结束循环）`);
+  if (blockStack.length > 0) {
+    const frame = blockStack[blockStack.length - 1];
+    throw new Error(frame.kind === 'loop'
+      ? `第 ${frame.line} 行: 循环 未闭合（缺少 结束循环）`
+      : `第 ${frame.line} 行: 如果 未闭合（缺少 结束如果）`);
   }
   return steps;
 
@@ -881,6 +934,7 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   可选 <单步命令>           （失败记为跳过并继续，可与重试组合）
   重试 N [间隔秒] <单步命令>（含首次 N≤5，成功后立即停止）
   循环 N ... 结束循环     （N≤100、嵌套≤16、展开后≤10000 步）
+  如果 <断言> ... [否则 ...] 结束如果（运行时按断言结果选分支，最多嵌套 8 层）
   单/双引号可包裹参数；引号内 # 不是注释，支持反斜杠转义引号
   断言文本 id 包含|等于 文本
   断言存在 id             断言不存在 id

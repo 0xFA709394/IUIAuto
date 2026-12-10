@@ -34,6 +34,9 @@ function substituteVariables(value, variables) {
   return value;
 }
 
+const MAX_IF_DEPTH = 8;
+const sleepSeconds = (s) => new Promise((r) => setTimeout(r, s * 1000));
+
 export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
   const results = [];
   const variables = Object.create(null);
@@ -43,7 +46,6 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       results: [{ index: 0, total: 1, line: 0, kind: 'script', desc: '空脚本：没有可执行步骤',
         pass: false, detail: '请至少添加一条动作或断言', attempts: 1, durationMs: 0, aborted: true }] };
   }
-  const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
   // 进度回调属于调用方的 UI/日志逻辑，抛错不应中断脚本执行
   let progressWarned = false;
   const notify = (result) => {
@@ -58,28 +60,29 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
   };
 
   for (let i = 0; i < steps.length; i++) {
-    let step;
-    try {
-      step = substituteVariables(steps[i], variables);
-    } catch (error) {
-      const result = { index: i, total, line: steps[i].line, kind: 'variable', desc: '变量替换失败',
-        pass: false, detail: error.message, attempts: 1, durationMs: 0, aborted: true };
-      results.push(result);
-      notify(result);
+    const result = await executeStepWithRetry(steps[i], send, opts, variables, 0);
+    result.index = i;
+    result.total = total;
+    results.push(result);
+    notify(result);
+    if (!result.pass && !result.skipped) {
+      // 必需步骤失败即停；可选步骤跳过并继续；变量替换失败同样终止
+      result.aborted = true;
       break;
     }
-    const stepStartedAt = Date.now();
-    const maxAttempts = step.retry?.maxAttempts ?? 1;
-    const retryInterval = step.retry?.interval ?? 0.5;
-    let pass = false, detail = '', desc = '', kind = 'action';
-    let attempt = 1;
-    for (; attempt <= maxAttempts; attempt++) {
-      pass = false;
-      detail = '';
-      desc = '';
-      kind = 'action';
+    await sleepSeconds(0.15);
+  }
 
-    try {
+  const passed = results.filter((r) => r.pass).length;
+  const skipped = results.filter((r) => r.skipped).length;
+  const allPass = total > 0 && results.length === total && results.every((r) => r.pass || r.skipped);
+  return { passed, total, skipped, ok: allPass, results };
+}
+
+/** 执行单条步骤（不含重试/可选语义）；任何异常都转为这一步失败 */
+async function executeStep(step, send, opts, variables, depth) {
+  let pass = false, detail = '', desc = '', kind = 'action';
+  try {
     if (step.type === 'set_variable') {
       kind = 'variable';
       desc = `设置变量 ${step.name}`;
@@ -112,8 +115,7 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
           if (step.pattern) {
             const match = new RegExp(step.pattern, 'u').exec(text);
             if (!match) {
-              detail = `正则未匹配: ${step.pattern}（实际 "${text}"）`;
-              continue;
+              return { pass: false, detail: `正则未匹配: ${step.pattern}（实际 "${text}"）`, desc, kind };
             }
             extracted = match[1] ?? match[0];
           }
@@ -208,41 +210,88 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       const a = await runAssert(step, send);
       pass = a.pass;
       detail = a.detail;
+    } else if (step.type === 'if') {
+      const a = await executeIf(step, send, opts, variables, depth);
+      pass = a.pass;
+      detail = a.detail;
+      desc = a.desc;
+      kind = a.kind;
     }
-    } catch (error) {
-      // 单步执行异常（send 实现 reject、正则非法、写盘失败等）隔离为这一步失败，
-      // 不能让整个脚本崩溃而丢失后续报告
-      pass = false;
-      detail = `执行异常: ${error?.message ?? error}`;
-      if (!desc) desc = `${step.type} 执行异常`;
-    }
+  } catch (error) {
+    // 单步执行异常（send 实现 reject、正则非法、写盘失败等）隔离为这一步失败，
+    // 不能让整个脚本崩溃而丢失后续报告
+    pass = false;
+    detail = `执行异常: ${error?.message ?? error}`;
+    if (!desc) desc = `${step.type} 执行异常`;
+  }
+  return { pass, detail, desc, kind };
+}
 
-      if (pass) {
-        if (attempt > 1) detail = `第 ${attempt} 次尝试成功${detail ? `：${detail}` : ''}`;
-        break;
-      }
-      if (attempt < maxAttempts) await sleep(retryInterval);
-    }
-    if (!pass && maxAttempts > 1) detail = `${detail}（${maxAttempts} 次尝试均失败）`;
-    if (!pass && step.optional) detail = `可选步骤已跳过：${detail}`;
+/** 条件块：先求值条件断言，再执行命中分支；分支结果汇总为一步，避免打乱顶层报告 */
+async function executeIf(step, send, opts, variables, depth) {
+  if (depth >= MAX_IF_DEPTH) {
+    return { pass: false, kind: 'condition', desc: '如果 条件块', detail: `条件块嵌套超过 ${MAX_IF_DEPTH} 层` };
+  }
+  let condition;
+  try {
+    // 分支必须惰性替换变量：只替换真正执行到的分支
+    condition = substituteVariables(step.condition, variables);
+  } catch (error) {
+    return { pass: false, kind: 'condition', desc: '如果 条件块', detail: `条件变量替换失败: ${error.message}` };
+  }
+  const cond = await executeStep(condition, send, opts, variables, depth);
+  const desc = `如果 ${cond.desc}`;
+  const state = cond.pass ? '成立' : '不成立';
+  const branch = cond.pass ? (step.then ?? []) : (step.else ?? []);
+  if (branch.length === 0) {
+    return { pass: true, kind: 'condition', desc, detail: `条件${state}，无${cond.pass ? '后续' : '否则'}分支` };
+  }
+  let executed = 0;
+  let skipped = 0;
+  let failed = null;
+  for (const inner of branch) {
+    const r = await executeStepWithRetry(inner, send, opts, variables, depth + 1);
+    executed++;
+    if (r.skipped) { skipped++; continue; }
+    if (!r.pass) { failed = r; break; }
+  }
+  if (failed) {
+    return { pass: false, kind: 'condition', desc,
+      detail: `条件${state} → 分支第 ${executed} 步失败（L${failed.line}）: ${failed.detail}` };
+  }
+  return { pass: true, kind: 'condition', desc,
+    detail: `条件${state} → 执行 ${executed} 步${skipped ? `（跳过 ${skipped} 步）` : ''}` };
+}
 
-    const result = { index: i, total, line: step.line, kind, desc, pass, detail,
-      attempts: Math.min(attempt, maxAttempts), durationMs: Date.now() - stepStartedAt,
-      optional: !!step.optional, skipped: !!step.optional && !pass, aborted: false };
-    results.push(result);
-    notify(result);
-    if (!pass && !result.skipped) {
-      // 必需步骤失败即停；可选步骤跳过并继续
-      result.aborted = true;
+/** 单步 + 变量替换 + 重试 + 可选跳过，返回可直接进入报告的结果 */
+async function executeStepWithRetry(step, send, opts, variables, depth) {
+  const startedAt = Date.now();
+  let prepared;
+  try {
+    prepared = step.type === 'if' ? step : substituteVariables(step, variables);
+  } catch (error) {
+    return { index: -1, total: 0, line: step.line, kind: 'variable', desc: '变量替换失败',
+      pass: false, detail: error.message, attempts: 1, durationMs: Date.now() - startedAt,
+      optional: false, skipped: false, aborted: true };
+  }
+  const maxAttempts = prepared.retry?.maxAttempts ?? 1;
+  const retryInterval = prepared.retry?.interval ?? 0.5;
+  let r = { pass: false, detail: '', desc: '', kind: 'action' };
+  let attempt = 1;
+  for (; attempt <= maxAttempts; attempt++) {
+    r = await executeStep(prepared, send, opts, variables, depth);
+    if (r.pass) {
+      if (attempt > 1) r.detail = `第 ${attempt} 次尝试成功${r.detail ? `：${r.detail}` : ''}`;
       break;
     }
-    await sleep(0.15);
+    if (attempt < maxAttempts) await sleepSeconds(retryInterval);
   }
-
-  const passed = results.filter((r) => r.pass).length;
-  const skipped = results.filter((r) => r.skipped).length;
-  const allPass = total > 0 && results.length === total && results.every((r) => r.pass || r.skipped);
-  return { passed, total, skipped, ok: allPass, results };
+  let detail = r.detail;
+  if (!r.pass && maxAttempts > 1) detail = `${detail}（${maxAttempts} 次尝试均失败）`;
+  if (!r.pass && prepared.optional) detail = `可选步骤已跳过：${detail}`;
+  return { index: -1, total: 0, line: prepared.line, kind: r.kind, desc: r.desc, pass: r.pass,
+    detail, attempts: Math.min(attempt, maxAttempts), optional: !!prepared.optional,
+    skipped: !!prepared.optional && !r.pass, durationMs: Date.now() - startedAt, aborted: false };
 }
 
 async function runAssert(step, send) {
