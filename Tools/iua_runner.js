@@ -227,40 +227,62 @@ async function executeStep(step, send, opts, variables, depth) {
   return { pass, detail, desc, kind };
 }
 
-/** 条件块：先求值条件断言，再执行命中分支；分支结果汇总为一步，避免打乱顶层报告 */
+function conditionLabel(condition = {}) {
+  const target = condition.locator
+    ? `${condition.locator.using ?? ''}=${condition.locator.value ?? ''}`
+    : (condition.identifier ?? '');
+  return `断言 ${condition.kind ?? ''} ${target}`.trim();
+}
+
+/** 条件块：依次求值，执行第一个命中的分支；分支结果汇总为一步，避免打乱顶层报告 */
 async function executeIf(step, send, opts, variables, depth) {
   if (depth >= MAX_IF_DEPTH) {
     return { pass: false, kind: 'condition', desc: '如果 条件块', detail: `条件块嵌套超过 ${MAX_IF_DEPTH} 层` };
   }
-  let condition;
-  try {
-    // 分支必须惰性替换变量：只替换真正执行到的分支
-    condition = substituteVariables(step.condition, variables);
-  } catch (error) {
-    return { pass: false, kind: 'condition', desc: '如果 条件块', detail: `条件变量替换失败: ${error.message}` };
+  // 兼容旧的单条件形状 { condition, then, else }
+  const branches = step.branches ?? [{ condition: step.condition, body: step.then ?? [] }];
+  const elseBranch = step.else ?? [];
+  const desc = branches.length > 1
+    ? `如果 ${conditionLabel(branches[0]?.condition)} 等 ${branches.length} 个条件`
+    : `如果 ${conditionLabel(branches[0]?.condition)}`;
+
+  const runBranch = async (branch, label) => {
+    if (branch.length === 0) return { pass: true, detail: `${label}，无分支需要执行` };
+    let executed = 0;
+    let skipped = 0;
+    let failed = null;
+    for (const inner of branch) {
+      const r = await executeStepWithRetry(inner, send, opts, variables, depth + 1);
+      executed++;
+      if (r.skipped) { skipped++; continue; }
+      if (!r.pass) { failed = r; break; }
+    }
+    if (failed) {
+      return { pass: false, detail: `${label} → 分支第 ${executed} 步失败（L${failed.line}）: ${failed.detail}` };
+    }
+    return { pass: true, detail: `${label} → 执行 ${executed} 步${skipped ? `（跳过 ${skipped} 步）` : ''}` };
+  };
+
+  for (let i = 0; i < branches.length; i++) {
+    const branch = branches[i];
+    let condition;
+    try {
+      // 条件与分支都惰性替换变量：未求值/未命中的内容不参与替换
+      condition = substituteVariables(branch.condition, variables);
+    } catch (error) {
+      return { pass: false, kind: 'condition', desc, detail: `第 ${i + 1} 个条件变量替换失败: ${error.message}` };
+    }
+    const cond = await executeStep(condition, send, opts, variables, depth);
+    if (!cond.pass) continue;
+    const label = branches.length > 1 ? `第 ${i + 1} 个条件成立` : '条件成立';
+    const result = await runBranch(branch.body ?? [], label);
+    return { ...result, kind: 'condition', desc };
   }
-  const cond = await executeStep(condition, send, opts, variables, depth);
-  const desc = `如果 ${cond.desc}`;
-  const state = cond.pass ? '成立' : '不成立';
-  const branch = cond.pass ? (step.then ?? []) : (step.else ?? []);
-  if (branch.length === 0) {
-    return { pass: true, kind: 'condition', desc, detail: `条件${state}，无${cond.pass ? '后续' : '否则'}分支` };
+  if (elseBranch.length === 0) {
+    return { pass: true, kind: 'condition', desc, detail: '条件不成立，无否则分支' };
   }
-  let executed = 0;
-  let skipped = 0;
-  let failed = null;
-  for (const inner of branch) {
-    const r = await executeStepWithRetry(inner, send, opts, variables, depth + 1);
-    executed++;
-    if (r.skipped) { skipped++; continue; }
-    if (!r.pass) { failed = r; break; }
-  }
-  if (failed) {
-    return { pass: false, kind: 'condition', desc,
-      detail: `条件${state} → 分支第 ${executed} 步失败（L${failed.line}）: ${failed.detail}` };
-  }
-  return { pass: true, kind: 'condition', desc,
-    detail: `条件${state} → 执行 ${executed} 步${skipped ? `（跳过 ${skipped} 步）` : ''}` };
+  const result = await runBranch(elseBranch, '条件不成立');
+  return { ...result, kind: 'condition', desc };
 }
 
 /** 单步 + 变量替换 + 重试 + 可选跳过，返回可直接进入报告的结果 */

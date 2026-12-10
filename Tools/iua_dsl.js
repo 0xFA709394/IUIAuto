@@ -353,7 +353,7 @@ export function parseScript(text, options = {}) {
       }
       return;
     }
-    // ---- 条件块：如果 <单条断言> … [否则 …] 结束如果（运行时求值，不展开）----
+    // ---- 条件块：如果 <单条断言> … [否则如果 …] [否则 …] 结束如果（运行时求值，不展开）----
     if (cmdWord === '如果' || cmdWord === 'if') {
       if (!rest) {
         throw new Error(`第 ${lineNo} 行: 如果 后需要一条断言（如: 如果 断言存在 btn.next）`);
@@ -361,14 +361,20 @@ export function parseScript(text, options = {}) {
       if (blockStack.length >= MAX_BLOCK_DEPTH) {
         throw new Error(`第 ${lineNo} 行: 块（循环/如果）嵌套超过上限 ${MAX_BLOCK_DEPTH} 层`);
       }
-      const innerSteps = parseScript(rest, { expand: false, allowRetry: false });
-      if (innerSteps.length !== 1 || innerSteps[0].type !== 'assert' || innerSteps[0].optional) {
-        throw new Error(`第 ${lineNo} 行: 如果 的条件必须是单条断言命令（不能是 可选/重试/块）`);
-      }
-      const condition = { ...innerSteps[0], line: lineNo };
-      const frame = { kind: 'if', line: lineNo, condition, then: [], else: [], inElse: false, body: null };
-      frame.body = frame.then;
+      const frame = { kind: 'if', line: lineNo, branches: [], else: [], inElse: false, body: null };
+      addBranch(frame, conditionOf(rest, lineNo, '如果'));
       blockStack.push(frame);
+      return;
+    }
+    if (cmdWord === '否则如果' || cmdWord === 'elseif' || cmdWord === 'else-if') {
+      const frame = blockStack[blockStack.length - 1];
+      if (!frame || frame.kind !== 'if') {
+        throw new Error(`第 ${lineNo} 行: 否则如果 没有匹配的 如果`);
+      }
+      if (frame.inElse) {
+        throw new Error(`第 ${lineNo} 行: 否则如果 不能出现在 否则 之后（第 ${frame.line} 行的 如果）`);
+      }
+      addBranch(frame, conditionOf(rest, lineNo, '否则如果'));
       return;
     }
     if (cmdWord === '否则' || cmdWord === 'else') {
@@ -378,6 +384,13 @@ export function parseScript(text, options = {}) {
       }
       if (frame.inElse) {
         throw new Error(`第 ${lineNo} 行: 否则 重复（第 ${frame.line} 行的 如果 已包含 否则）`);
+      }
+      if (rest) {
+        // 兼容 `否则 如果 <断言>` 写法
+        const chained = rest.match(/^(?:如果|if)\s+([\s\S]+)$/i);
+        if (!chained) throw new Error(`第 ${lineNo} 行: 否则 后不能带内容（多分支请写 否则如果 <断言>）`);
+        addBranch(frame, conditionOf(chained[1], lineNo, '否则如果'));
+        return;
       }
       frame.inElse = true;
       frame.body = frame.else;
@@ -396,7 +409,7 @@ export function parseScript(text, options = {}) {
       if (target.length >= MAX_EXPANDED_STEPS) {
         throw new Error(`第 ${lineNo} 行: 脚本超过 ${MAX_EXPANDED_STEPS} 步上限`);
       }
-      target.push({ type: 'if', condition: frame.condition, then: frame.then, else: frame.else, line: frame.line });
+      target.push({ type: 'if', branches: frame.branches, else: frame.else, line: frame.line });
       return;
     }
 
@@ -806,6 +819,18 @@ export function parseScript(text, options = {}) {
 
   function action(name, params, line) { return { type: 'action', action: name, params, line }; }
   function assert(kind, identifier, value, line) { return { type: 'assert', kind, identifier, value, line }; }
+  function conditionOf(text, line, keyword) {
+    const innerSteps = parseScript(text, { expand: false, allowRetry: false });
+    if (innerSteps.length !== 1 || innerSteps[0].type !== 'assert' || innerSteps[0].optional) {
+      throw new Error(`第 ${line} 行: ${keyword} 的条件必须是单条断言命令（不能是 可选/重试/块）`);
+    }
+    return { ...innerSteps[0], line };
+  }
+  function addBranch(frame, condition) {
+    const branch = { condition, body: [] };
+    frame.branches.push(branch);
+    frame.body = branch.body;
+  }
 }
 
 /** 录制步骤（record_stop 返回的 steps）→ DSL 文本 */
@@ -934,7 +959,8 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   可选 <单步命令>           （失败记为跳过并继续，可与重试组合）
   重试 N [间隔秒] <单步命令>（含首次 N≤5，成功后立即停止）
   循环 N ... 结束循环     （N≤100、嵌套≤16、展开后≤10000 步）
-  如果 <断言> ... [否则 ...] 结束如果（运行时按断言结果选分支，最多嵌套 8 层）
+  如果 <断言> ... [否则如果 <断言> ...] [否则 ...] 结束如果
+                          （按顺序取第一个成立的分支，最多嵌套 8 层）
   单/双引号可包裹参数；引号内 # 不是注释，支持反斜杠转义引号
   断言文本 id 包含|等于 文本
   断言存在 id             断言不存在 id

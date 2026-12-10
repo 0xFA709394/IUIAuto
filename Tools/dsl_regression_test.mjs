@@ -231,8 +231,9 @@ assert.match(badRegexOutcome.results[0].detail, /执行异常/);
 const ifSteps = parseScript('如果 断言存在 btn.next\n点击 btn.next\n否则\n点击 btn.retry\n结束如果');
 assert.equal(ifSteps.length, 1);
 assert.equal(ifSteps[0].type, 'if');
-assert.equal(ifSteps[0].condition.kind, 'exists');
-assert.equal(ifSteps[0].then.length, 1);
+assert.equal(ifSteps[0].branches.length, 1);
+assert.equal(ifSteps[0].branches[0].condition.kind, 'exists');
+assert.equal(ifSteps[0].branches[0].body.length, 1);
 assert.equal(ifSteps[0].else.length, 1);
 assert.equal(parseScript('循环 2\n如果 断言存在 btn.a\n探活\n结束如果\n结束循环').length, 2);
 
@@ -256,6 +257,36 @@ const ifFalse = await runSteps(parseScript('如果 断言存在 btn.next\n点击
 assert.equal(ifFalse.ok, true);
 assert.match(ifFalse.results[0].detail, /条件不成立/);
 assert.deepEqual(branchLog.filter((x) => x.startsWith('tap_view:')), ['tap_view:btn.retry']);
+
+// 多分支链：按顺序求值，命中第一个成立的条件
+const chainSteps = parseScript('如果 断言存在 a\n点击 a\n否则如果 断言存在 b\n点击 b\n否则\n点击 c\n结束如果');
+assert.equal(chainSteps.length, 1);
+assert.equal(chainSteps[0].branches.length, 2);
+assert.equal(chainSteps[0].else.length, 1);
+const chainLog = [];
+const chainOutcome = await runSteps(chainSteps, async (action, params = {}) => {
+  chainLog.push(`${action}:${params.identifier ?? params.value ?? '?'}`);
+  if (action === 'element_info') return { ok: params.identifier === 'b', data: {} };
+  return { ok: true, data: {} };
+});
+assert.equal(chainOutcome.ok, true);
+assert.match(chainOutcome.results[0].detail, /第 2 个条件成立/);
+assert.deepEqual(chainLog.filter((x) => x.startsWith('tap_view:')), ['tap_view:b']);
+
+// 全部条件不命中 → 否则 分支
+const chainElse = await runSteps(chainSteps, async (action, params = {}) => {
+  if (action === 'element_info') return { ok: false, error: '不存在' };
+  return { ok: true, data: {} };
+});
+assert.equal(chainElse.ok, true);
+assert.match(chainElse.results[0].detail, /条件不成立/);
+
+// `否则 如果` 与 `否则如果` 等价
+assert.equal(parseScript('如果 断言存在 a\n探活\n否则 如果 断言存在 b\n探活\n结束如果')[0].branches.length, 2);
+
+assert.throws(() => parseScript('否则如果 断言存在 a'), /否则如果 没有匹配/);
+assert.throws(() => parseScript('如果 断言存在 a\n否则\n否则如果 断言存在 b\n结束如果'), /不能出现在 否则 之后/);
+assert.throws(() => parseScript('如果 断言存在 a\n否则 点击 b\n结束如果'), /否则 后不能带内容/);
 
 const noElse = await runSteps(parseScript('如果 断言存在 missing\n探活\n结束如果'), async (action) => (
   action === 'element_info' ? { ok: false, error: '不存在' } : { ok: true, data: {} }
