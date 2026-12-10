@@ -6,9 +6,11 @@
 > HTTP 侧说 **W3C WebDriver / Appium 协议**，底层翻译为 IUIAuto App 的 WebSocket JSON 指令。
 > iOS 端仍然**不依赖 XCUITest / WebDriverAgent**，操作在宿主 App 进程内完成。
 >
-> 已用 **WebdriverIO 10.2.0** 真实客户端验证：建会话 / `~` 定位 / click / setValue /
+> 已用 **WebdriverIO 真实客户端**验证：建会话 / `~` 定位 / click / setValue /
 > getPageSource / takeScreenshot / performActions / getAlertText / sendAlertText / acceptAlert /
 > queryAppState / isAppInstalled / getActiveElement / 链式子元素 / deleteSession 全部通过。
+> 真实客户端回归脚本：`Tools/appium_client_test.mjs`（`make test-appium` 自动执行，
+> 覆盖元素链式操作 / W3C Actions 链式手势 / `mobile:` executeScript 命令族）。
 
 ---
 
@@ -50,6 +52,9 @@ node appium_bridge.js --takeover
 
 `POST /session` 返回的 capabilities 还会包含 `appium:platformVersion`、`appium:deviceModel`、
 `appium:appVersion`、`appium:elementStrategies` 等。`appium:automationName` 固定回写为 `IUIAuto`。
+`appium:orientation`（`PORTRAIT`/`LANDSCAPE`）建会话时即生效（尽力而为，失败不阻塞）。
+`appium:forceAppLaunch: true` 建会话时重启宿主 App（阻塞至重连完成）；`appium:newCommandTimeout`
+（秒，默认 300）空闲自动结束会话（触发 `unexpectedShutdown` 事件，0 = 禁用）。
 
 > `appium:udid`（或环境变量 `IUA_UDID`）：指定目标模拟器。宿主侧设备管理（App 生命周期/
 > 安装/文件/录屏）只在模拟器上可用；未显式指定 udid 时按 App 上报的机型自动判断，
@@ -143,6 +148,8 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | `tag name` | 映射为 `class name`（兼容 Selenium 习惯） | `XCUIElementTypeButton` |
 | `link text` / `partial link text` | 映射为 label 精确/包含（兼容 Selenium 习惯） | `提交` |
 
+XPath / predicate / class chain 表达式限制为 16 KiB、64 层嵌套、128 个路径步骤；超限返回 `invalid selector`，错误内容不会原样回显超长表达式。
+
 元素属性（`GET .../attribute/:name`）支持：
 `name`、`label`、`value`、`text`、`identifier`、`type`、`class`、`enabled`、`visible`、
 `displayed`、`accessible`、`selected`、`focused`、`index`、`rect`、`x`、`y`、`width`、`height`、`xpath`、`placeholder`。
@@ -176,6 +183,10 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | GET | `/session/:id/element/:eid/screenshot` | 元素截图（base64） |
 | GET | `/session/:id/element/:eid/attribute/:name` | 属性 |
 | GET | `/session/:id/element/:eid/property/:name` | 属性（同 attribute） |
+| GET | `/session/:id/element/:eid/location` / `location_in_view` | 左上角坐标（JSON Wire 兼容） |
+| GET | `/session/:id/element/:eid/size` | 尺寸（JSON Wire 兼容） |
+| GET | `/session/:id/element/:eid/equals/:other` | 两句柄是否同一元素（JSON Wire 兼容） |
+| GET | `/session/:id/element/:eid/computedlabel` / `computedrole` | W3C ARIA 兼容（label / 元素类型） |
 
 ### 页面 / 手势 / 会话配置
 
@@ -185,6 +196,9 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | GET | `/session/:id/screenshot` | 窗口截图（base64） |
 | POST | `/session/:id/actions` | W3C Actions（单指/双指/键盘） |
 | DELETE | `/session/:id/actions` | 释放手势（no-op） |
+| POST | `/session/:id/keys` | 对焦点输入文本（JSON Wire 兼容，支持 `\uE00x` 特殊键） |
+| POST | `/session/:id/touch/perform` | Appium TouchAction 单指链（tap/press/longPress/moveTo/wait/release） |
+| POST | `/session/:id/touch/multi/perform` | Appium TouchAction 多指链（两指自动合成 pinch/双指滑动） |
 | POST | `/session/:id/timeouts` | 隐式/页面/脚本超时 |
 | POST | `/session/:id/timeouts/implicit_wait` | 隐式等待 |
 | GET | `/session/:id/window/rect` | 窗口尺寸 |
@@ -224,7 +238,15 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | GET/POST | `/session/:id/alert/text` | W3C 标准弹窗文本/设置文本 |
 | POST | `/session/:id/appium/alert/accept|dismiss` | Appium 别名（同上） |
 | GET/POST | `/session/:id/appium/alert/text` | Appium 别名（同上） |
-| GET/POST | `/session/:id/appium/settings` | Appium settings 存储 |
+| GET/POST | `/session/:id/appium/settings` | Appium settings（`screenshotQuality` 0/1/2 对窗口/元素截图实时生效；`snapshotMaxDepth` 限制 page_source 层级） |
+| GET/POST | `/session/:id/appium/events` | Appium Events API（事件名→时间戳数组；POST 按 `events` 名称过滤） |
+| GET | `/events` | 服务器级事件（serverStarted / sessionRequested/Started/Deleted / commandError / unexpectedShutdown） |
+| GET | `/session/:id/log/types` | `['syslog']` |
+| POST | `/session/:id/log` | Appium getLogs：App 流式日志增量返回（server 侧需把 App 的 log 消息转发给 `bridge.pushAppLog`；独立桥与 GUI 已内置） |
+| GET/POST/DELETE | `/session/:id/location` | 模拟地理位置（宿主 `simctl location set/clear`，仅模拟器；GET 返回最近一次设置） |
+| GET | `/session/:id/appium/device/system_bars` | 状态栏高度（App device_info 上报） |
+| POST | `/session/:id/appium/compare_images` | Appium images 插件端点对齐（同 `mobile: compareImages`） |
+| GET/POST | `/session/:id/window/position` / `/window/maximize` | W3C 补齐（位置固定 0,0；maximize 返回当前尺寸） |
 | POST | `/session/:id/appium/performance_data` | App 内性能单点采样 |
 
 ---
@@ -251,14 +273,21 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | 命令 | 主要参数 |
 |---|---|
 | `mobile: tap` / `doubleTap` / `touchAndHold` | `element` 或 `x,y`、`duration` |
-| `mobile: swipe` / `scroll` | `element?`、`direction`、`distance` |
+| `mobile: swipe` / `scroll` | `element?`、`direction`、`distance`；scroll 另支持 XCUITest 语义：`name`/`predicateString`/`toVisible` 循环滚动直到目标可见（返回元素句柄，`direction` 为滚动方向，与 swipe 的手指方向相反） |
 | `mobile: pinch` | `element?`、`scale` |
 | `mobile: dragFromToForDuration` | `fromX,fromY,toX,toY,duration`（元素内相对坐标） |
 | `mobile: scrollToElement` / `scrollToVisible` | `element` |
 | `mobile: scrollToTop` / `scrollToBottom` | `element?`（缺省取首个 UIScrollView） |
 | `mobile: alert` | `action: accept/dismiss/getText/setText`、`text` |
 | `mobile: getPasteboard` / `setPasteboard` / `deletePasteboard` | `text` |
+| `mobile: getClipboard` / `setClipboard` / `clearClipboard` | Appium 官方剪贴板命令名（同 pasteboard） |
+| `mobile: setPermission` / `resetPermission` | `service`（simctl 服务名）、`state: granted/denied/reset`、`bundleId?`；权限变更可能杀掉运行中的 App（当前 App 会自动等重连） |
+| `mobile: getAppStrings` | `language?`、`bundleId?` → `{language, strings}`（读 App bundle 的 Localizable.strings，宿主侧 plutil 解析） |
 | `mobile: activeElement` / `source` / `deviceInfo` / `keyboardShown` | — |
+| `mobile: getAgentCapabilities` | 返回 Agent 定位策略、等待状态、功能标记与实际限制值 |
+| `mobile: accessibilityAudit` | `maxIssues?`；返回无障碍问题、定位、建议与截断统计 |
+| `mobile: waitForElement` | 定位或 `element` + `state`/`timeout`/`interval`；等待元素状态 |
+| `mobile: waitForAttribute` | 定位或 `element` + `attribute`/`operator`/`expected`/`timeout`；等待属性匹配 |
 | `mobile: orientation` / `setOrientation` | `orientation` |
 | `mobile: viewportScreenshot` | — |
 | `mobile: performanceData` / `startPerfRecord` / `stopPerfRecord` | — |
@@ -267,14 +296,36 @@ curl -s -X POST http://127.0.0.1:4723/session/<SID>/element \
 | `mobile: installApp` / `removeApp` / `isAppInstalled` | `app`（宿主 .app 路径）、`appId`、`bundleId` |
 | `mobile: pushFile` / `pullFile` / `pullFolder` | `path`、`payload|data` |
 | `mobile: startRecordingScreen` / `stopRecordingScreen` | —（停止返回 base64 mp4） |
+| `mobile: setAppearance` / `getAppearance` | `style: light/dark`（宿主 simctl，仅模拟器） |
+| `mobile: setReduceTransparency` / `getReduceTransparency` | `enabled: bool`（宿主 simctl `ui increase_contrast`，仅模拟器） |
+| `mobile: compareImages` | `firstImage`（基线 PNG base64）、`options.threshold`（0~1 相似度阈值自动换算为差异百分比，>=1 视为百分比）；返回 `{pass, diffPercent, …}`（App images 插件同名命令） |
+| `mobile: hideKeyboard` | `key?`（给 key 时用按键收起，如 `return`） |
+| `mobile: keys` | `keys: [...]`（逐键输入，支持 `\uE00x` 特殊键） |
+| `mobile: openURL` / `mobile: type` | `url` / `text`（type 对焦点元素输入） |
+| `mobile: getAlertButtons` / `selectAlertButton` | 弹窗按钮数组 / `buttonLabel` 按标题点击指定按钮（App 内 tapView 派发） |
+| `mobile: viewportRect` | `{left, top, width, height}`（safeAreaInsets + 状态栏计算） |
+| `mobile: swipeFromElementToElement` | `startElement`、`endElement` 句柄（中心点连线滑动） |
+| `mobile: launchApp` | 重启/启动 App：`arguments`（启动参数）、`environment`（SIMCTL_CHILD 注入）、`bundleId?`；当前 App 重启后自动等重连 |
+| `mobile: setStatusBars` / `resetStatusBar` | 状态栏伪造：`time/batteryLevel(0-100)/batteryState/wifiBars(0-3)/cellularBars(0-4)/dataNetwork/operatorName`（宿主 `simctl status_bar override/clear`，仅模拟器） |
+| `mobile: addMedia` | 注入照片/视频到模拟器相册：`files: [{payload(base64), ext} | {path}]`（宿主 `simctl addmedia`） |
+| `mobile: activeAppInfo` | 当前 App `{bundleId, name, appVersion}` |
+| `mobile: getStatusBars` | 读取当前状态栏覆盖（`simctl status_bar list` 解析，仅模拟器） |
+| `mobile: selectPickerWheelValue` | 选择轮换行：`element`、`order: next/previous/first`、`offset?`（自动滚到完整可见后滑动；Demo `picker.wheel` 演示面） |
+| `mobile: setGeoLocation` / `getGeoLocation` | 位置端点的命令别名（跨平台套件兼容） |
 | `mobile: shake` | — |
 
 **明确不支持**（进程内 Agent 的边界）：
-`lock`/`unlock`/`isLocked`、`pressKeyCode`（Android）、`startActivity`（Android）。
-App 管理 / 文件 / 录屏已通过宿主 `xcrun simctl` 支持（见下节，仅模拟器）。
+`lock`/`unlock`/`isLocked`、`pressKeyCode`（Android）、`startActivity`（Android）、
+`enrollBiometrics`/`sendBiometricMatch`（本机 Xcode 无 `simctl biometry`）、
+`clearKeychains`（本机 `simctl privacy` 无 keychain 服务）。
+App 管理 / 文件 / 录屏 / 权限 / 外观已通过宿主 `xcrun simctl` 支持（见下节，仅模拟器）。
 
 > `mobile: tap`/`doubleTap`/`touchAndHold` 在同时提供 `element` 时，`x`/`y` 按“相对元素左上角”处理；
 > `mobile: dragFromToForDuration` 的四个坐标同样按元素相对坐标平移。
+>
+> JSON Wire `touch/perform`（TouchAction）坐标语义与 Appium 一致：无 `element` 为绝对坐标，
+> 带 `element` 时 `x`/`y` 相对元素左上角（缺省取元素中心）；链会被翻译为 tap/double tap/
+> long press/swipe/pinch 语义手势。
 
 ---
 
@@ -291,6 +342,9 @@ App 管理 / 文件 / 录屏已通过宿主 `xcrun simctl` 支持（见下节，
 | `isAppInstalled` / `installApp` / `removeApp` | `listapps` / `install` / `uninstall` |
 | `pushFile` / `pullFile` / `pullFolder` | `@bundleId/相对路径` → App 数据容器；或绝对路径；pullFolder 返回 zip base64 |
 | `startRecordingScreen` / `stopRecordingScreen` | `simctl io recordVideo`；同一会话一路；stop 返回 mp4 base64；会话结束自动收尾 |
+| `mobile: setAppearance` / `getAppearance` | `simctl ui appearance light/dark`（Appium 外观命令） |
+| `mobile: setPermission` / `resetPermission` | `simctl privacy grant/revoke/reset`（服务名与 XCUITest 一致；本机无 `camera`/keychain 服务） |
+| `mobile: getAppStrings` | `simctl get_app_container … app` + plutil 解析 Localizable.strings |
 
 约束：
 
@@ -300,9 +354,9 @@ App 管理 / 文件 / 录屏已通过宿主 `xcrun simctl` 支持（见下节，
   `unsupported operation`；`activateApp`（当前 App）、`isAppInstalled`/`app_state` 保持
   原降级语义（true / false / 0）。
 - **文件安全**：`@bundleId/…` 路径 resolve 后必须仍在数据容器内（防穿越）；单文件/目录
-  传输上限 64MB。
-- **录屏**：`recordVideo` 需要 SIGINT 优雅结束才有可用的 mp4（内部已处理）；
-  `timeLimit`/`remotePath` 等选项暂不支持，静默忽略。
+  传输上限 64MB，读取前先校验文件大小。
+- **录屏**：`recordVideo` 需要 SIGINT 优雅结束才有可用的 mp4（内部已处理）；启动失败会清理状态，
+  停止支持 SIGINT → SIGTERM → SIGKILL 升级且幂等。`timeLimit`/`remotePath` 等选项暂不支持，静默忽略。
 
 示例（WebdriverIO）：
 
@@ -332,6 +386,9 @@ await driver.backgroundApp(2);              // 切后台 2s 后拉回，自动�
 - **端口冲突**：GUI 与独立桥不能同时占用 9800；`--takeover` 可接管旧实例。
 - **App 未连接**：`POST /session` 返回 500 `session not created`；检查 App 是否启动、地址是否 9800。
 - **元素失效**：页面变化后旧句柄会返回 `stale element reference`，重新 find 即可。
+- **视觉对比**：`mobile: compareImages` 支持 `options.pixelTolerance`（0~255，默认 24）；结果包含 `diffPixels`、`diffRect`，基线或当前图限制为 16MP。
+- **Picker**：`selectPickerWheelValue` 先执行真实滑动，并读取原生选中行校验；未到达目标行时使用 `select_picker_row` 确定性兜底，避免惯性导致跨轮次不稳定。
 - **XPath/class chain 索引**：`[n]` 当前按全局匹配结果取第 n 个，不是严格的“每个父节点下第 n 个”；复杂层级建议使用唯一 identifier/name 或完整路径。
+- **HTTP 请求保护**：JSON 请求体最大 16MB，超限返回结构化 413；畸形 JSON 返回 400。请求头/请求体接收分别限制为 10s/30s，GUI 浏览器 WebSocket 单条消息最大 2MB。
 - **WebDriver 监听地址**：默认只绑定 `127.0.0.1`（`BRIDGE_HOST` 可改）；GUI 默认 `GUI_HOST=127.0.0.1`。
 - **App WebSocket**：9800 仍监听所有网卡以支持真机；当前无鉴权，请只在可信网络使用。

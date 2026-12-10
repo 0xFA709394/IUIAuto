@@ -10,7 +10,12 @@
 #import <IUIAUTO/IUARecorder.h>
 #import <IUIAUTO/IUALogger.h>
 
-@interface DemoViewController ()
+/// 演示轮选项（selectPickerWheelValue 的数据面）
+static NSArray<NSString *> *IUA_Fruits(void) {
+    return @[@"Apple", @"Banana", @"Cherry", @"Grape", @"Lemon", @"Mango", @"Peach"];
+}
+
+@interface DemoViewController () <UIPickerViewDataSource, UIPickerViewDelegate>
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UITextField *serverField;
 @property (nonatomic, strong) UIButton *connectButton;
@@ -22,6 +27,8 @@
 @property (nonatomic, strong) UISlider *slider;
 @property (nonatomic, strong) UILabel *sliderLabel;
 @property (nonatomic, strong) UILabel *lastTouchLabel;
+@property (nonatomic, strong) UIPickerView *pickerWheel;
+@property (nonatomic, strong) UILabel *pickerLabel;
 @property (nonatomic, strong) UILabel *recordBadge;
 @property (nonatomic, assign) NSInteger tapCount;
 @end
@@ -87,6 +94,7 @@
     [stack addArrangedSubview:[self counterSection]];
     [stack addArrangedSubview:[self inputSection]];
     [stack addArrangedSubview:[self sliderSection]];
+    [stack addArrangedSubview:[self pickerSection]];
     [stack addArrangedSubview:[self listSection]];
     [stack addArrangedSubview:[self footerSection]];
 }
@@ -252,6 +260,23 @@
     return [self cardViewWithTitle:@"滑块（swipe 拖动）" subviews:@[self.slider, self.sliderLabel]];
 }
 
+- (UIView *)pickerSection {
+    // Appium mobile: selectPickerWheelValue 的演示面（滑动换行，label 实时联动）
+    self.pickerWheel = [[UIPickerView alloc] init];
+    self.pickerWheel.accessibilityIdentifier = @"picker.wheel";
+    self.pickerWheel.dataSource = self;
+    self.pickerWheel.delegate = self;
+
+    self.pickerLabel = [[UILabel alloc] init];
+    self.pickerLabel.accessibilityIdentifier = @"label.pickerValue";
+    self.pickerLabel.textAlignment = NSTextAlignmentCenter;
+    self.pickerLabel.font = [UIFont systemFontOfSize:15];
+    self.pickerLabel.text = @"selected: Apple";
+
+    return [self cardViewWithTitle:@"选择轮（selectPickerWheelValue）"
+                          subviews:@[self.pickerWheel, self.pickerLabel]];
+}
+
 - (UIView *)listSection {
     UIStackView *rows = [[UIStackView alloc] init];
     rows.axis = UILayoutConstraintAxisVertical;
@@ -391,7 +416,10 @@
 
 - (void)recorderStateDidChange:(NSNotification *)notification {
     BOOL recording = [notification.userInfo[@"recording"] boolValue];
+    BOOL paused = [notification.userInfo[@"paused"] boolValue];
     self.recordBadge.hidden = !recording;
+    self.recordBadge.text = paused ? @"Ⅱ REC 已暂停" : @"● REC 录制中";
+    self.recordBadge.backgroundColor = paused ? UIColor.systemOrangeColor : UIColor.systemRedColor;
 }
 
 - (void)refreshStatus {
@@ -410,6 +438,28 @@
         NSFontAttributeName : [UIFont systemFontOfSize:14 weight:UIFontWeightMedium],
     }];
     self.statusLabel.attributedText = attributed;
+}
+
+#pragma mark - UIPickerView（selectPickerWheelValue 演示面）
+
+- (NSInteger)numberOfComponentsInPickerView:(UIPickerView *)pickerView {
+    return 1;
+}
+
+- (NSInteger)pickerView:(UIPickerView *)pickerView numberOfRowsInComponent:(NSInteger)component {
+    return (NSInteger)IUA_Fruits().count;
+}
+
+- (NSString *)pickerView:(UIPickerView *)pickerView
+             titleForRow:(NSInteger)row
+            forComponent:(NSInteger)component {
+    return IUA_Fruits()[(NSUInteger)row];
+}
+
+- (void)pickerView:(UIPickerView *)pickerView
+      didSelectRow:(NSInteger)row
+       inComponent:(NSInteger)component {
+    self.pickerLabel.text = [NSString stringWithFormat:@"selected: %@", IUA_Fruits()[(NSUInteger)row]];
 }
 
 @end

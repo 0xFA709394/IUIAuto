@@ -38,7 +38,7 @@ SOFTWARE.
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// 录制状态变化通知（start/stop/cancel），userInfo: { @"recording": NSNumber }
+/// 录制状态变化通知（start/pause/resume/stop/cancel），userInfo: { @"recording": NSNumber, @"paused": NSNumber }
 extern NSString *const IUARecorderStateDidChangeNotification;
 
 /// 单个录制步骤（字典）：
@@ -56,10 +56,16 @@ extern NSString *const IUARecorderStateDidChangeNotification;
 + (void)noteEvent:(UIEvent *)event;
 
 @property (nonatomic, readonly, getter=isRecording) BOOL recording;
-/// 已录制的步骤数
+@property (nonatomic, readonly, getter=isPaused) BOOL paused;
+/// 已录制的步骤数与超过 1000 步后丢弃的数量
 @property (nonatomic, readonly) NSUInteger stepCount;
+@property (nonatomic, readonly) NSUInteger droppedStepCount;
+@property (nonatomic, readonly) NSUInteger stepLimit;
 
 - (void)startRecording;
+/// 暂停/继续采集；状态不匹配时返回 NO，暂停前的步骤保留
+- (BOOL)pauseRecording;
+- (BOOL)resumeRecording;
 /// 停止并返回步骤列表；未在录制时返回 nil
 - (nullable NSArray<NSDictionary<NSString *, id> *> *)stopRecording;
 /// 丢弃录制内容并停止

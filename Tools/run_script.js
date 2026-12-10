@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parseScript, stepsToDSL, DSL_HELP } from './iua_dsl.js';
 import { runSteps } from './iua_runner.js';
 import { startXctraceRecording, perfText } from './iua_perf.js';
+import { createReport, writeReports } from './iua_report.js';
 import { ensurePortFree, handleListenError, tryWakeApp } from './iua_ports.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -52,21 +53,35 @@ if (args[0] === '--demo-check') {
 // 用法: run_script.js [--perf] [--xctrace[=模板]] [--device UDID] <脚本文件|--record 文件>
 let scriptFile = null, recordFile = null;
 let perfEnabled = false, xctraceTemplate = null, deviceUDID = null;
+let jsonReportPath = null, junitReportPath = null;
+let continueOnFailure = false;
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--perf') perfEnabled = true;
+  else if (a === '--continue' || a === '--keep-going') continueOnFailure = true;
   else if (a === '--xctrace') xctraceTemplate = 'Time Profiler';
   else if (a.startsWith('--xctrace=')) xctraceTemplate = a.slice('--xctrace='.length) || 'Time Profiler';
   else if (a.startsWith('--device=')) deviceUDID = a.slice('--device='.length);
+  else if (a === '--json-report') jsonReportPath = args[++i] ?? '';
+  else if (a.startsWith('--json-report=')) jsonReportPath = a.slice('--json-report='.length);
+  else if (a === '--junit') junitReportPath = args[++i] ?? '';
+  else if (a.startsWith('--junit=')) junitReportPath = a.slice('--junit='.length);
   else if (a === '--record') recordFile = args[++i] || 'recorded.txt';
   else if (!scriptFile && !a.startsWith('--')) scriptFile = a;
+}
+if (jsonReportPath === '' || junitReportPath === '') {
+  console.error('--json-report 与 --junit 需要非空文件路径');
+  process.exit(2);
 }
 if (!scriptFile && !recordFile) {
   console.log('用法: node run_script.js [选项] <脚本文件>');
   console.log('      node run_script.js --record [输出文件]');
   console.log('选项: --perf            运行期间采样 App CPU/内存/FPS，报告性能摘要');
   console.log('      --xctrace[=模板]  同步用 xctrace 录制 .trace（默认 Time Profiler）');
-  console.log('      --device=UDID     xctrace 目标设备（默认自动探测已启动的模拟器）\n' + DSL_HELP);
+  console.log('      --device=UDID     xctrace 目标设备（默认自动探测已启动的模拟器）');
+  console.log('      --json-report=文件 输出完整 JSON 报告');
+  console.log('      --junit=文件       输出 JUnit XML 报告');
+  console.log('      --continue        单步失败后继续执行（默认失败即停）\n' + DSL_HELP);
   process.exit(2);
 }
 
@@ -128,7 +143,7 @@ wss.on('connection', (ws) => {
 function send(action, params = {}, timeoutSec = 20) {
   return new Promise((resolve) => {
     if (!socket || socket.readyState !== 1) { resolve({ ok: false, error: 'App 未连接' }); return; }
-    const id = `s-${++seq}`;
+    const id = `s-${process.pid.toString(36)}-${Date.now().toString(36)}-${++seq}`;
     const timer = setTimeout(() => { pending.delete(id); resolve({ ok: false, error: `超时 ${timeoutSec}s` }); }, timeoutSec * 1000);
     pending.set(id, { resolve, timer });
     try {
@@ -141,13 +156,37 @@ function send(action, params = {}, timeoutSec = 20) {
   });
 }
 
+function emitRunReports({ steps, outcome, startedAt, performance = null, xctrace = null }) {
+  if (!jsonReportPath && !junitReportPath) return;
+  try {
+    const report = createReport({
+      scriptFile, steps, outcome, startedAt,
+      finishedAt: new Date(), performance, xctrace,
+    });
+    const written = writeReports({ jsonPath: jsonReportPath, junitPath: junitReportPath, report, steps });
+    for (const item of written) console.log(`报告已输出（${item.format}）→ ${item.path}`);
+  } catch (error) {
+    console.error(`报告写入失败（不改变原始测试结果）: ${error.message}`);
+  }
+}
+
 // ---------------------------------------------------------------- 执行脚本
 async function runScript() {
+  const startedAt = new Date();
   let steps;
   try {
     steps = parseScript(readFileSync(scriptFile, 'utf8'));
   } catch (e) {
     console.error(`脚本解析失败: ${e.message}`);
+    emitRunReports({
+      steps: [],
+      outcome: {
+        ok: false, total: 1, passed: 0,
+        results: [{ index: 0, line: 0, kind: 'parse', desc: '脚本解析失败', pass: false,
+          attempts: 1, durationMs: 0, detail: e.message, aborted: true }],
+      },
+      startedAt,
+    });
     finish(2);
     return;
   }
@@ -178,12 +217,22 @@ async function runScript() {
     }
   }
 
-  const outcome = await runSteps(steps, send,
-    (r) => console.log(`${r.pass ? '✓' : '✗'} L${String(r.line).padStart(3)} ${r.desc} ${r.pass ? '' : '— ' + r.detail}`),
-    {
-      shotSaver: async (file, base64) => writeFileSync(file, Buffer.from(base64, 'base64')),
-      textSaver: async (file, text) => writeFileSync(file, text, 'utf8'),
-    });
+  let outcome;
+  try {
+    outcome = await runSteps(steps, send,
+      (r) => console.log(`${r.skipped ? '↷ 跳过' : (r.pass ? '✓' : '✗')} L${String(r.line).padStart(3)} ${r.desc} ${r.pass ? '' : '— ' + r.detail}`),
+      {
+        shotSaver: async (file, base64) => writeFileSync(file, Buffer.from(base64, 'base64')),
+        textSaver: async (file, text) => writeFileSync(file, text, 'utf8'),
+        continueOnFailure,
+      });
+  } catch (error) {
+    // 执行器自身异常也必须留下失败报告，便于 CI 定位
+    console.error(`执行器异常: ${error.message}`);
+    outcome = { ok: false, total: Math.max(steps.length, 1), passed: 0,
+      results: [{ index: 0, line: 0, kind: 'runtime', desc: '执行器异常', pass: false,
+        attempts: 1, durationMs: 0, detail: error.message, aborted: true }] };
+  }
 
   if (!outcome.ok) await saveShot('fail.png');
 
@@ -222,6 +271,7 @@ async function runScript() {
     if (xctraceResult.summary) console.log(perfText('导出摘要', xctraceResult.summary));
     if (xctraceResult.reason) console.log(`状态: ${xctraceResult.reason}`);
   }
+  emitRunReports({ steps, outcome, startedAt, performance: perfData, xctrace: xctraceResult });
   finish(outcome.ok ? 0 : 1);
 }
 

@@ -26,6 +26,7 @@ SOFTWARE.
 //  调度层：指令 → 动作处理器
 //  - 主线程串行 FIFO（UI 操作必须在主线程且有序执行）
 //  - 单条指令超时控制，超时/完成先到先得，迟到结果丢弃
+//  - 指令 ID 去重、最近结果重放、100 条待执行队列上限
 //
 
 #import <Foundation/Foundation.h>
@@ -49,9 +50,18 @@ typedef void (^IUAActionHandler)(IUACommand *command,
 - (void)registerHandler:(NSString *)action handler:(IUAActionHandler)handler;
 /// 已注册的动作名列表
 - (NSArray<NSString *> *)registeredActions;
+/// 调度容量与结果缓存限制（供 capabilities 能力发现）
+- (NSDictionary<NSString *, id> *)capabilities;
 
-/// 派发一条指令；completion 恰好回调一次（主线程）
+/// 派发一条指令；completion 恰好回调一次（主线程）。重复 ID 不会重复执行
 - (void)dispatchCommand:(IUACommand *)command completion:(void (^)(IUACommandResult *result))completion;
+
+/// 即时读取调度状态（回调在主线程），不受当前长指令阻塞
+- (void)statusWithCompletion:(void (^)(NSDictionary<NSString *, id> *status))completion;
+
+/// 取消尚未开始的指令。执行中/已完成/不存在时分别返回 executing/completed/not_found
+- (void)cancelQueuedCommandWithId:(NSString *)commandId
+                       completion:(void (^)(NSDictionary<NSString *, id> *status))completion;
 
 @end
 

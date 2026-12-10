@@ -61,6 +61,9 @@ FOUNDATION_EXPORT NSString *const IUAElementStrategyClassChain;
 /// 支持的定位策略名（用于 hello 能力上报 / 桥接文档）
 + (NSArray<NSString *> *)supportedStrategies;
 
+/// 定位表达式长度、嵌套和路径步骤限制
++ (NSDictionary<NSString *, id> *)locatorLimits;
+
 /// 校验策略/表达式（xpath/class chain/predicate 语法错误返回 NO 并给出原因）
 + (BOOL)validateUsing:(NSString *)strategy value:(NSString *)value error:(NSString * _Nullable * _Nullable)error;
 
@@ -88,6 +91,9 @@ FOUNDATION_EXPORT NSString *const IUAElementStrategyClassChain;
                                                  limit:(NSInteger)limit
                                                  using:(NSString *)using
                                                  value:(NSString *)value;
+
+/// 无障碍/可自动化性审计：缺失名称、重复 id、隐藏无障碍元素、过小点击目标
++ (NSDictionary<NSString *, id> *)accessibilityAuditWithMaxIssues:(NSUInteger)maxIssues;
 
 /// Appium page source 兼容 XML（含全部 window，Application → Window → …）
 + (NSString *)pageSourceXML;

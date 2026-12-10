@@ -22,7 +22,7 @@ wss.on('connection',async s=>{
   r = await send('wait_for',{identifier:'',state:'appear'});
   check('空 identifier 明确报错', !r.ok && /需要/.test(r.error||''));
   r = await send('wait_for',{identifier:'btn.counter',state:'weird'});
-  check('非法 state 按出现处理', r.ok);   // 非 disappear 都按 appear
+  check('非法 state 明确报错', !r.ok && /state/.test(r.error||''));
 
   console.log('── screenshot_compare 边界 ──');
   r = await send('screenshot_compare',{baseline:'不是base64的垃圾数据!!',thresholdPercent:1});
@@ -36,7 +36,7 @@ wss.on('connection',async s=>{
 
   console.log('── 变量边界（纯解析）──');
   try { const v = expandVariables('a${rand-0}b'); check('rand-0 空串', v==='ab', v); } catch(e){ check('rand-0', false, e.message); }
-  try { const v = expandVariables('${rand-9999}'); check('rand-9999 不卡死', v.length<=9999, `len=${v.length}`); } catch(e){ check('rand-9999', false, e.message); }
+  try { const v = expandVariables('${rand-9999}'); check('rand-9999 钳制到 256', v.length===256, `len=${v.length}`); } catch(e){ check('rand-9999', false, e.message); }
   const v2 = expandVariables('${未知}保持原样');
   check('未知变量保持原样', v2.includes('${未知}'), v2);
   try { parseScript('输入 field.input ${rand-3}'); check('变量+命令组合', true); } catch(e){ check('变量+命令', false, e.message); }
@@ -45,7 +45,7 @@ wss.on('connection',async s=>{
   r = await send('scroll_to',{identifier:'no.such.view'});
   check('不存在的元素报错', !r.ok && /找不到/.test(r.error||''));
   r = await send('scroll_to',{identifier:'label.counter'});   // 不在 scrollview 深处也能滚（向上找祖先）
-  check('非滚动容器元素处理', r.ok || !r.ok, '不崩即过');   // demo 中所有元素都在 scroll 内
+  check('滚动后返回实际可见状态', r.ok && !!r.data?.visible, JSON.stringify(r.data||{}));
 
   console.log('── 方向滑动边界 ──');
   r = await send('swipe',{direction:'diagonal'});

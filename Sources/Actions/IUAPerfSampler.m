@@ -31,6 +31,10 @@ SOFTWARE.
 // 前向声明（实现位于文件底部）
 static NSDictionary *IUASummaryOfNumbers(NSArray<NSNumber *> *numbers);
 
+static const NSUInteger kIUAPerfTimelineLimit = 600;
+static const NSUInteger kIUAPerfMarkLimit = 256;
+static const NSUInteger kIUAPerfMarkLabelLimit = 128;
+
 #pragma mark - mach 采样工具
 
 /// 进程累计 CPU 时间（user+system，秒）
@@ -144,8 +148,13 @@ static double IUALogicalCpuCount(void) {
 @interface IUAPerfSampler ()
 @property (nonatomic, strong, nullable) NSTimer *timer;
 @property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, id> *> *timeline;
+@property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, id> *> *marks;
 @property (nonatomic, assign) double lastCPUTime;
 @property (nonatomic, assign) double lastWallTime;
+@property (nonatomic, assign) double startedAt;
+@property (nonatomic, assign) NSTimeInterval samplingInterval;
+@property (nonatomic, assign) NSUInteger droppedSampleCount;
+@property (nonatomic, assign) NSUInteger droppedMarkCount;
 @property (nonatomic, strong) IUAFPSCounter *fpsCounter;
 @end
 
@@ -164,14 +173,27 @@ static double IUALogicalCpuCount(void) {
     return self.timer != nil && self.timer.valid;
 }
 
+- (NSUInteger)markLimit {
+    return kIUAPerfMarkLimit;
+}
+
+- (NSUInteger)timelineLimit {
+    return kIUAPerfTimelineLimit;
+}
+
 - (BOOL)startSamplingWithInterval:(NSTimeInterval)interval {
     if (self.isSampling) {
         return NO;
     }
     interval = MIN(MAX(interval, 0.1), 5.0);
+    self.samplingInterval = interval;
     self.timeline = [NSMutableArray array];
+    self.marks = [NSMutableArray array];
+    self.droppedSampleCount = 0;
+    self.droppedMarkCount = 0;
     self.lastCPUTime = IUAProcessCPUTime();
     self.lastWallTime = CACurrentMediaTime();
+    self.startedAt = self.lastWallTime;
     self.fpsCounter = [[IUAFPSCounter alloc] init];
     [self.fpsCounter start];
 
@@ -207,9 +229,30 @@ static double IUALogicalCpuCount(void) {
         @"fps" : @(self.fpsCounter.currentFps),
     };
     [self.timeline addObject:point];
-    if (self.timeline.count > 600) {
+    if (self.timeline.count > kIUAPerfTimelineLimit) {
         [self.timeline removeObjectAtIndex:0];
+        self.droppedSampleCount += 1;
     }
+}
+
+- (nullable NSDictionary<NSString *, id> *)markWithLabel:(NSString *)label {
+    NSString *trimmed = [label stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!self.isSampling || trimmed.length == 0) return nil;
+    if (self.marks.count >= kIUAPerfMarkLimit) {
+        self.droppedMarkCount += 1;
+        return nil;
+    }
+    NSRange labelRange = [trimmed rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, MIN(trimmed.length, kIUAPerfMarkLabelLimit))];
+    NSString *safeLabel = [trimmed substringToIndex:labelRange.length];
+    double now = CACurrentMediaTime();
+    NSDictionary *mark = @{
+        @"label" : safeLabel,
+        @"t" : @(round(now * 1000) / 1000),
+        @"elapsed" : @(round(MAX(now - self.startedAt, 0) * 1000) / 1000),
+        @"metrics" : [IUAPerfSampler instantSample],
+    };
+    [self.marks addObject:mark];
+    return mark;
 }
 
 - (nullable NSDictionary<NSString *, id> *)stopSampling {
@@ -225,7 +268,7 @@ static double IUALogicalCpuCount(void) {
         return @{};
     }
 
-    double duration = ([timeline.lastObject[@"t"] doubleValue] - [timeline.firstObject[@"t"] doubleValue]);
+    double duration = MAX(CACurrentMediaTime() - self.startedAt, 0);
 
     // CPU / FPS / 内存分位统计
     NSMutableArray<NSNumber *> *cpuArr = [NSMutableArray array];
@@ -245,7 +288,15 @@ static double IUALogicalCpuCount(void) {
 
     NSDictionary *stats = @{
         @"duration" : @(round(duration * 10) / 10),
+        @"samplingInterval" : @(self.samplingInterval),
         @"sampleCount" : @(timeline.count),
+        @"totalSampleCount" : @(timeline.count + self.droppedSampleCount),
+        @"droppedSamples" : @(self.droppedSampleCount),
+        @"timelineTruncated" : @(self.droppedSampleCount > 0),
+        @"markCount" : @(self.marks.count),
+        @"droppedMarks" : @(self.droppedMarkCount),
+        @"markLimit" : @(kIUAPerfMarkLimit),
+        @"marks" : [self.marks copy],
         // 无有效样本时返回 null（而非空字典），避免下游把 {} 当作有效统计
         @"cpuPercent" : cpuArr.count ? IUASummaryOfNumbers(cpuArr) : [NSNull null],
         @"cpuSystemPercent" : sysArr.count ? IUASummaryOfNumbers(sysArr) : [NSNull null],

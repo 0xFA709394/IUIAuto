@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppiumBridge } from './appium_bridge.js';
@@ -36,6 +36,7 @@ function createFakeApp(deviceModel = 'arm64') {
     clipboard: '',
     orientation: 'PORTRAIT',
     alertVisible: false,
+    pickerRow: 0,
     calls: [],
     lastGesture: null,
   };
@@ -98,6 +99,17 @@ function createFakeApp(deviceModel = 'arm64') {
       })];
     }
     if (value === 'wait.element') return [element({ name: 'wait.element', identifier: 'wait.element' })];
+    if (value === 'picker.wheel' || value.includes('picker.wheel')) {
+      return [element({
+        type: 'XCUIElementTypePickerWheel',
+        name: 'picker.wheel',
+        identifier: 'picker.wheel',
+        value: ['Apple', 'Banana', 'Cherry', 'Grape', 'Lemon', 'Mango', 'Peach'][state.pickerRow],
+        class: 'UIPickerView',
+        rect: { x: 20, y: 400, width: 300, height: 150 },
+        xpath: '/XCUIElementTypeWindow[1]/XCUIElementTypePickerWheel[1]',
+      })];
+    }
     if (value === 'btn.two') {
       return [element({ name: 'btn.two', identifier: 'btn.two' }), element({ name: 'btn.two', identifier: 'btn.two', elementIndex: 1, xpath: '/XCUIElementTypeWindow[1]/XCUIElementTypeButton[2]' })];
     }
@@ -140,6 +152,14 @@ function createFakeApp(deviceModel = 'arm64') {
           state.text = '';
           return { ok: true, data: { cleared: true } };
         }
+        if (elementAction === 'get_picker_selection') {
+          return { ok: true, data: { selections: [{ component: 0, row: state.pickerRow, rowCount: 7, title: 'Apple' }] } };
+        }
+        if (elementAction === 'select_picker_row') {
+          state.pickerRow = params.row;
+          return { ok: true, data: { component: 0, row: state.pickerRow, changed: true,
+            selections: [{ component: 0, row: state.pickerRow, rowCount: 7, title: 'Apple' }] } };
+        }
         if (elementAction === 'get_attributes') {
           const list = elementsFor(params.value);
           return { ok: true, data: list[0] || element() };
@@ -149,13 +169,16 @@ function createFakeApp(deviceModel = 'arm64') {
           return { ok: true, data: { text: isLabel ? `Count: ${state.counter}` : state.text } };
         }
         if (elementAction === 'get_rect') {
+          const list = elementsFor(params.value);
+          if (list.length > 0) return { ok: true, data: { ...list[0].rect } };
           return { ok: true, data: { x: 10, y: 20, width: 100, height: 40 } };
         }
         if (elementAction === 'get_attribute') {
-          const isLabel = String(params.value || '').includes('label.counter');
-          const value = attribute === 'value' ? state.text
-            : attribute === 'name' ? (isLabel ? 'label.counter' : 'btn.counter')
-            : attribute === 'label' ? `Count: ${state.counter}`
+          const element = elementsFor(params.value)[0] || element();
+          const value = attribute === 'value' ? (element.value ?? '')
+            : attribute === 'name' ? element.name
+            : attribute === 'label' ? element.label
+            : attribute === 'type' ? element.type
             : null;
           if (value === null) return { ok: false, error: 'unknown attribute: ' + attribute };
           return { ok: true, data: { attribute, value } };
@@ -169,13 +192,43 @@ function createFakeApp(deviceModel = 'arm64') {
       }
       case 'page_source':
         return { ok: true, data: { source: '<?xml version="1.0" encoding="UTF-8"?>\n<AppiumAUT><XCUIElementTypeButton name="btn.counter"/></AppiumAUT>' } };
+      case 'view_tree':
+        return { ok: true, data: { windows: [{ identifier: 'window.main', class: 'UIWindow', children: [
+          { identifier: 'btn.counter', class: 'UIButton', text: '点我' },
+        ] } ] } };
       case 'screenshot':
         return { ok: true, data: { image: 'iVBORw0KGgoAAAANSUhEUg==', width: 402, height: 874 } };
+      case 'screenshot_compare': {
+        if (params.baseline === 'GOOD_BASELINE') {
+          return { ok: true, data: { pass: true, diffPercent: 0, matchedPixels: 100 } };
+        }
+        if (params.baseline === 'BAD_BASELINE') {
+          return { ok: false, error: '视觉差异 5.000% 超过阈值 1.00%', data: { pass: false, diffPercent: 5 } };
+        }
+        return { ok: false, error: '对比失败（截图或基线解码失败）' };
+      }
+      case 'accessibility_audit':
+        return { ok: true, data: { totalViews: 10, interactiveViews: 2, issueCount: 2,
+          returnedCount: 1, truncated: true, maxIssues: params.maxIssues,
+          issues: [{ reason: 'missing_name', suggestion: '设置 accessibilityIdentifier', xpath: '/Window/Button' }] } };
+      case 'wait_for_element':
+        return { ok: true, data: { state: params.state ?? 'appeared', waited: 0, using: params.using, value: params.value } };
+      case 'wait_for_attribute':
+        return { ok: true, data: { state: 'matched', actual: params.expected, expected: params.expected,
+          attribute: params.attribute, operator: params.operator } };
+      case 'capabilities':
+        return { ok: true, data: {
+          protocolVersion: 1, frames: ['text', 'binary'], strategies: ['xpath'],
+          waitStates: ['visible', 'focused'], attributeOperators: ['equals', 'contains'],
+          limits: { queueCapacity: 100, maxExpressionDepth: 64 },
+          features: { pickerSelection: true },
+        } };
       case 'device_info':
         return { ok: true, data: {
           name: 'iPhone 17 Pro', systemVersion: '26.5', bundleId: 'com.iuiauto.example',
           appVersion: '1.0', deviceModel, locale: 'en_CN', language: 'zh-Hans-CN',
           windowSize: { width: 402, height: 874 }, screen: { width: 402, height: 874, scale: 3 },
+          statusBarHeight: 59, safeAreaInsets: { top: 59, left: 0, bottom: 34, right: 0 },
           time: '2026-11-07T15:00:00Z', batteryLevel: -1, batteryState: 'unknown',
         } };
       case 'orientation':
@@ -191,7 +244,16 @@ function createFakeApp(deviceModel = 'arm64') {
       case 'alert': {
         if (!state.alertVisible) return { ok: false, error: 'no such alert' };
         if (params.action === 'accept' || params.action === 'dismiss') state.alertVisible = false;
-        return { ok: true, data: { title: '提示', message: '弹窗内容', text: '弹窗内容', buttons: ['OK'] } };
+        if (params.action === 'tap_button') {
+          const buttons = ['取消', '确定'];
+          if (!buttons.includes(params.title)) {
+            return { ok: false, error: `alert 没有按钮: ${params.title}（可选: ${buttons.join(', ')}）` };
+          }
+          state.alertVisible = false;
+          state.lastClickedAlertButton = params.title;
+          return { ok: true, data: { title: '提示', message: '弹窗内容', text: '弹窗内容', clickedButton: params.title, buttons } };
+        }
+        return { ok: true, data: { title: '提示', message: '弹窗内容', text: '弹窗内容', buttons: ['取消', '确定'] } };
       }
       case 'app_state':
         return { ok: true, data: { state: 4, stateText: 'active', bundleId: 'com.iuiauto.example' } };
@@ -228,6 +290,9 @@ function createFakeApp(deviceModel = 'arm64') {
       case 'dismiss_keyboard':
       case 'open_url':
         return { ok: true, data: {} };
+      case 'type_text':
+        state.text += params.text || '';
+        return { ok: true, data: { typed: (params.text || '').length } };
       default:
         return { ok: false, error: 'unknown action: ' + action };
     }
@@ -367,7 +432,18 @@ const FAKE_UDID = '11111111-2222-3333-4444-555555555555';
 function createFakeSimctl() {
   const calls = [];
   const container = mkdtempSync(join(tmpdir(), 'iua-simctl-test-'));
+  // 假 App 安装目录：带真实 Localizable.strings（plutil 真解析）
+  const appBundle = mkdtempSync(join(tmpdir(), 'iua-simctl-app-'));
+  mkdirSync(join(appBundle, 'zh-Hans.lproj'), { recursive: true });
+  mkdirSync(join(appBundle, 'en.lproj'), { recursive: true });
+  writeFileSync(join(appBundle, 'zh-Hans.lproj', 'Localizable.strings'),
+    '"demo.greeting" = "你好，IUIAuto";\n"demo.submit" = "提交";\n');
+  writeFileSync(join(appBundle, 'en.lproj', 'Localizable.strings'),
+    '"demo.greeting" = "Hello, IUIAuto";\n"demo.submit" = "Submit";\n');
   let running = new Set(['com.iuiauto.example']);
+  let appearance = 'dark';
+  let increaseContrast = 'disabled';
+  let statusBarOverridden = false;
   let videoStops = 0;
 
   const fakeRun = async (args) => {
@@ -378,14 +454,41 @@ function createFakeSimctl() {
         { udid: FAKE_UDID, name: 'iPhone 17 Pro', state: 'Booted' },
       ] } });
     }
+    if (sub === 'privacy') return '';
+    if (sub === 'location') return '';
+    if (sub === 'get_app_container') return `${rest[2] === 'app' ? appBundle : container}\n`;
+    if (sub === 'ui') {
+      if (rest[1] === 'appearance') {
+        if (rest[2] === 'light' || rest[2] === 'dark') appearance = rest[2];
+        return `${appearance}\n`;
+      }
+      if (rest[1] === 'increase_contrast') {
+        if (rest[2] === 'enabled' || rest[2] === 'disabled') increaseContrast = rest[2];
+        return `${increaseContrast}\n`;
+      }
+      throw new Error('fake simctl 未实现的 ui 子命令: ' + args.join(' '));
+    }
     if (sub === 'launch') {
-      running.add(rest[1]);
-      return `${rest[1]}: 4242\n`;
+      const target = rest[rest.length - 1];
+      running.add(target);
+      return `${target}: 4242\n`;
     }
     if (sub === 'terminate') {
-      running.delete(rest[1]);
+      running.delete(rest[rest.length - 1]);
       return '';
     }
+    if (sub === 'status_bar') {
+      // args = ['status_bar', udid, action, ...] → rest[0] 是 UDID，rest[1] 是动作
+      if (rest[1] === 'list') {
+        return statusBarOverridden
+          ? 'Current Status Bar Overrides:\n=============================\nTime: 09:41\nBattery State: 2, Battery Level: 90, Not Charging: 0\n'
+          : 'Current Status Bar Overrides:\n=============================\n';
+      }
+      if (rest[1] === 'override') statusBarOverridden = true;
+      if (rest[1] === 'clear') statusBarOverridden = false;
+      return '';
+    }
+    if (sub === 'addmedia') return '';
     if (sub === 'listapps') {
       return `<?xml version="1.0"?><plist version="1.0"><dict>` +
         `<key>com.iuiauto.example</key><dict><key>CFBundleIdentifier</key>` +
@@ -457,6 +560,17 @@ async function request(method, path, body) {
   return { status: response.status, json, headers: response.headers };
 }
 
+async function requestRaw(path, body) {
+  const response = await fetch(base + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  return { status: response.status, json: JSON.parse(text) };
+}
+
 test('GET /status', async () => {
   const r = await request('GET', '/status');
   assert.equal(r.status, 200);
@@ -498,6 +612,22 @@ test('find element (accessibility id)', async () => {
   buttonId = r.json.value[ELEMENT_KEY];
   assert.ok(buttonId);
   assert.equal(r.json.value.ELEMENT, buttonId);
+});
+
+test('malformed JSON returns WebDriver 400', async () => {
+  const r = await requestRaw(`/session/${sessionId}/element`, '{"using":');
+  assert.equal(r.status, 400);
+  assert.equal(r.json.value.error, 'invalid argument');
+  assert.match(r.json.value.message, /JSON 解析失败/);
+});
+
+test('oversized JSON returns structured 413 and bridge stays alive', async () => {
+  const body = Buffer.alloc(16 * 1024 * 1024 + 1, 32);
+  const r = await requestRaw(`/session/${sessionId}/element`, body);
+  assert.equal(r.status, 413);
+  assert.equal(r.json.value.error, 'invalid argument');
+  assert.match(r.json.value.message, /16MB/);
+  assert.equal((await request('GET', '/status')).status, 200);
 });
 
 test('find elements count', async () => {
@@ -751,6 +881,27 @@ test('simctl: push_file / pull_file / pull_folder', async () => {
   assert.equal(r.status, 400);
 });
 
+test('simctl: pullFile rejects oversized files before reading', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'iua-limit-'));
+  const file = join(dir, 'large.bin');
+  try {
+    writeFileSync(file, '');
+    truncateSync(file, 64 * 1024 * 1024 + 1);
+    const simctl = createSimctl();
+    await assert.rejects(simctl.pullFile('unused', file), (error) => error.kind === 'limit');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('simctl: recording spawn failure leaves clean state', async () => {
+  const simctl = createSimctl({
+    spawnVideo: () => { throw new Error('mock spawn failure'); },
+  });
+  await assert.rejects(simctl.startRecording('UDID'), (error) => error.kind === 'device' && /启动失败/.test(error.message));
+  assert.equal(simctl.isRecording(), false);
+});
+
 test('simctl: screen recording lifecycle', async () => {
   let r = await request('POST', `/session/${sessionId}/appium/start_recording_screen`);
   assert.equal(r.status, 200);
@@ -803,12 +954,579 @@ test('mobile: installApp / removeApp / isAppInstalled / pushFile / queryAppState
   assert.equal(r.json.value, 1);
 });
 
+test('simctl: mobile setAppearance / getAppearance', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getAppearance', args: [] });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.style, 'dark');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: setAppearance', args: [{ style: 'light' }] });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.style, 'light');
+  assert.ok(simctlFake.calls.includes(`ui ${FAKE_UDID} appearance light`));
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: setAppearance', args: [{ style: 'blue' }] });
+  assert.equal(r.status, 400);
+  assert.equal(r.json.value.error, 'invalid argument');
+});
+
+test('mobile: hideKeyboard / keys', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: hideKeyboard', args: [{ key: 'return' }],
+  });
+  assert.equal(r.status, 200);
+  const lastKey = [...fake.state.calls].reverse().find((c) => c.action === 'press_key');
+  assert.equal(lastKey.params.key, 'return');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: hideKeyboard', args: [] });
+  assert.equal(r.status, 200);
+  assert.ok([...fake.state.calls].some((c) => c.action === 'dismiss_keyboard'));
+  const keysBefore = fake.state.calls.filter((c) => c.action === 'press_key').length;
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: keys', args: [{ keys: ['ab', '\uE003'] }],
+  });
+  assert.equal(r.status, 200);
+  const keys = fake.state.calls.filter((c) => c.action === 'press_key').slice(keysBefore)
+    .map((c) => c.params.key);
+  assert.deepEqual(keys, ['a', 'b', 'delete']);
+});
+
+test('JSON Wire: element location / location_in_view / size / equals', async () => {
+  let r = await request('GET', `/session/${sessionId}/element/${buttonId}/location`);
+  assert.deepEqual(r.json.value, { x: 10, y: 20 });
+  r = await request('GET', `/session/${sessionId}/element/${buttonId}/location_in_view`);
+  assert.deepEqual(r.json.value, { x: 10, y: 20 });
+  r = await request('GET', `/session/${sessionId}/element/${buttonId}/size`);
+  assert.deepEqual(r.json.value, { width: 100, height: 40 });
+  // 重新查找同一元素 → equals true；不同元素 → false
+  const again = await request('POST', `/session/${sessionId}/element`, { using: 'accessibility id', value: 'btn.counter' });
+  const againId = again.json.value[ELEMENT_KEY];
+  r = await request('GET', `/session/${sessionId}/element/${buttonId}/equals/${againId}`);
+  assert.equal(r.json.value, true);
+  r = await request('GET', `/session/${sessionId}/element/${buttonId}/equals/${labelId}`);
+  assert.equal(r.json.value, false);
+});
+
+test('JSON Wire: POST /keys sends key sequence', async () => {
+  const keysBefore = fake.state.calls.filter((c) => c.action === 'press_key').length;
+  const r = await request('POST', `/session/${sessionId}/keys`, { value: ['hi', '\uE007'] });
+  assert.equal(r.status, 200);
+  const keys = fake.state.calls.filter((c) => c.action === 'press_key').slice(keysBefore)
+    .map((c) => c.params.key);
+  assert.deepEqual(keys, ['h', 'i', 'return']);
+});
+
+test('JSON Wire: touch/perform chains', async () => {
+  // tap 链
+  let r = await request('POST', `/session/${sessionId}/touch/perform`, {
+    actions: [{ action: 'tap', options: { x: 120, y: 240 } }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.lastGesture.action, 'tap');
+  assert.equal(fake.state.lastGesture.x, 120);
+  // press → wait → moveTo → release ⇒ swipe
+  r = await request('POST', `/session/${sessionId}/touch/perform`, {
+    actions: [
+      { action: 'press', options: { x: 200, y: 600 } },
+      { action: 'wait', options: { ms: 100 } },
+      { action: 'moveTo', options: { x: 200, y: 300 } },
+      { action: 'release' },
+    ],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.lastGesture.action, 'swipe');
+  assert.equal(fake.state.lastGesture.fromY, 600);
+  assert.equal(fake.state.lastGesture.toY, 300);
+  // longPress 链：元素相对坐标（rect 10,20,100,40 + 偏移 5,6 → 15,26）
+  r = await request('POST', `/session/${sessionId}/touch/perform`, {
+    actions: [{ action: 'longPress', options: { element: { ELEMENT: buttonId }, x: 5, y: 6 } }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.lastGesture.action, 'long_press');
+  assert.equal(fake.state.lastGesture.x, 15);
+  assert.equal(fake.state.lastGesture.y, 26);
+  // 未知动作 → 400
+  r = await request('POST', `/session/${sessionId}/touch/perform`, {
+    actions: [{ action: 'explode' }],
+  });
+  assert.equal(r.status, 400);
+});
+
+test('JSON Wire: touch/multi/perform → pinch', async () => {
+  const r = await request('POST', `/session/${sessionId}/touch/multi/perform`, {
+    actions: [
+      [
+        { action: 'press', options: { x: 150, y: 300 } },
+        { action: 'moveTo', options: { x: 100, y: 300 } },
+        { action: 'release' },
+      ],
+      [
+        { action: 'press', options: { x: 250, y: 300 } },
+        { action: 'moveTo', options: { x: 300, y: 300 } },
+        { action: 'release' },
+      ],
+    ],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.lastGesture.action, 'pinch');
+  assert.equal(fake.state.lastGesture.radiusFrom, 50);
+  assert.equal(fake.state.lastGesture.radiusTo, 100);
+});
+
+test('appium settings: screenshotQuality applies to screenshots', async () => {
+  let r = await request('POST', `/session/${sessionId}/appium/settings`, { settings: { screenshotQuality: 0 } });
+  assert.equal(r.status, 200);
+  assert.equal((await request('GET', `/session/${sessionId}/appium/settings`)).json.value.screenshotQuality, 0);
+  r = await request('GET', `/session/${sessionId}/screenshot`);
+  assert.equal(r.status, 200);
+  const lastShot = [...fake.state.calls].reverse().find((c) => c.action === 'screenshot');
+  assert.equal(lastShot.params.quality, 0);
+  // 元素截图同样生效
+  await request('GET', `/session/${sessionId}/element/${buttonId}/screenshot`);
+  const lastElementShot = [...fake.state.calls].reverse()
+    .find((c) => c.action === 'element_action' && c.params.action === 'screenshot');
+  assert.equal(lastElementShot.params.quality, 0);
+  // 恢复默认
+  await request('POST', `/session/${sessionId}/appium/settings`, { settings: { screenshotQuality: 2 } });
+});
+
+test('mobile: scroll XCUITest semantics (name / predicateString / direction)', async () => {
+  // name：找到即返回元素句柄，并滚到可见
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: scroll', args: [{ name: 'field.input' }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(r.json.value[ELEMENT_KEY], '应返回目标元素句柄');
+  assert.ok(fake.state.calls.some((c) => c.action === 'element_action' && c.params.action === 'scroll_to'));
+  // 找不到 → 循环滚动后 404
+  await request('POST', `/session/${sessionId}/timeouts`, { script: 3000 });
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: scroll', args: [{ predicateString: 'name == "never.found"' }],
+  });
+  assert.equal(r.status, 404);
+  assert.equal(r.json.value.error, 'no such element');
+  assert.equal(fake.state.lastGesture.action, 'swipe', '循环过程中应产生滚动');
+  // 普通 direction+distance 滚动不受影响
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: scroll', args: [{ direction: 'down', distance: 200 }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.lastGesture.action, 'swipe');
+});
+
+test('mobile: compareImages maps screenshot_compare', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: compareImages', args: [{ firstImage: 'GOOD_BASELINE' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.pass, true);
+  assert.equal(r.json.value.diffPercent, 0);
+  const goodCall = fake.state.calls.find((c) => c.action === 'screenshot_compare' && c.params.baseline === 'GOOD_BASELINE');
+  assert.ok(goodCall);
+  assert.equal(goodCall.params.thresholdPercent, undefined, '未给阈值不应传 thresholdPercent');
+  // 差异超阈值 → pass:false 结构化返回（而不是抛错）
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: compareImages', args: [{ firstImage: 'BAD_BASELINE', options: { threshold: 1 } }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.pass, false);
+  assert.equal(r.json.value.diffPercent, 5);
+  const badCall = fake.state.calls.find((c) => c.action === 'screenshot_compare' && c.params.baseline === 'BAD_BASELINE');
+  assert.equal(badCall.params.thresholdPercent, 1);
+  // Appium 风格 0~1 阈值 → 换算为百分比
+  await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: compareImages', args: [{ firstImage: 'GOOD_BASELINE', options: { threshold: 0.02, pixelTolerance: 32 } }],
+  });
+  const scaled = [...fake.state.calls].reverse().find((c) => c.action === 'screenshot_compare');
+  assert.equal(scaled.params.thresholdPercent, 2);
+  assert.equal(scaled.params.pixelTolerance, 32);
+  // 缺参 → 400
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: compareImages', args: [{}] });
+  assert.equal(r.status, 400);
+});
+
+test('Appium events endpoints', async () => {
+  let r = await request('GET', `/session/${sessionId}/appium/events`);
+  assert.ok(r.json.value.events.sessionStarted.length >= 1);
+  assert.ok(r.json.value.events.serverStarted.length >= 1);
+  // POST 按名称过滤
+  r = await request('POST', `/session/${sessionId}/appium/events`, { events: ['sessionStarted'] });
+  assert.deepEqual(Object.keys(r.json.value.events), ['sessionStarted']);
+  // 服务器级 /events
+  r = await request('GET', '/events');
+  assert.ok(r.json.value.events.sessionRequested.length >= 1);
+});
+
+test('mobile: setPermission / resetPermission (simctl privacy)', async () => {
+  // 当前 App grant：等重连（假 hello 恒在线，最多 2s 后继续）
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setPermission', args: [{ service: 'photos', state: 'granted' }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`privacy ${FAKE_UDID} grant photos com.iuiauto.example`));
+  // 其他 App deny / reset：不等待重连
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setPermission', args: [{ service: 'location', state: 'denied', bundleId: 'com.other.app' }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`privacy ${FAKE_UDID} revoke location com.other.app`));
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setPermission', args: [{ service: 'photos', state: 'reset', bundleId: 'com.other.app' }],
+  });
+  assert.ok(simctlFake.calls.includes(`privacy ${FAKE_UDID} reset photos com.other.app`));
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: resetPermission', args: [{ service: 'all', bundleId: 'com.other.app' }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`privacy ${FAKE_UDID} reset all com.other.app`));
+  // 非法服务（camera 不在本机 simctl 服务表）→ 400；非法状态 → 400
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setPermission', args: [{ service: 'camera', state: 'granted', bundleId: 'com.other.app' }],
+  });
+  assert.equal(r.status, 400);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setPermission', args: [{ service: 'photos', state: 'maybe', bundleId: 'com.other.app' }],
+  });
+  assert.equal(r.status, 400);
+});
+
+test('mobile: setReduceTransparency / getReduceTransparency', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setReduceTransparency', args: [{ enabled: true }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value, true);
+  assert.ok(simctlFake.calls.includes(`ui ${FAKE_UDID} increase_contrast enabled`));
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getReduceTransparency', args: [] });
+  assert.equal(r.json.value, true);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setReduceTransparency', args: [{ enabled: false }],
+  });
+  assert.equal(r.json.value, false);
+});
+
+test('W3C computedlabel / computedrole element endpoints', async () => {
+  let r = await request('GET', `/session/${sessionId}/element/${buttonId}/computedlabel`);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value, '点我');
+  r = await request('GET', `/session/${sessionId}/element/${buttonId}/computedrole`);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value, 'XCUIElementTypeButton');
+});
+
+test('Appium getLogs (syslog buffer, incremental)', async () => {
+  const types = await request('GET', `/session/${sessionId}/log/types`);
+  assert.deepEqual(types.json.value, ['syslog']);
+  bridge.pushAppLog({ level: 'info', message: '第一条日志' });
+  bridge.pushAppLog({ level: 'warn', message: '第二条日志' });
+  let r = await request('POST', `/session/${sessionId}/log`, { type: 'syslog' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.length, 2);
+  assert.equal(r.json.value[0].message, '第一条日志');
+  assert.match(r.json.value[0].timestamp, /^\d{4}-\d{2}-\d{2}T/);
+  // Appium 语义：增量返回，第二次为空
+  r = await request('POST', `/session/${sessionId}/log`, { type: 'syslog' });
+  assert.deepEqual(r.json.value, []);
+  r = await request('POST', `/session/${sessionId}/log`, { type: 'logcat' });
+  assert.equal(r.status, 500);
+  assert.equal(r.json.value.error, 'unsupported operation');
+});
+
+test('geo location endpoints (simctl location)', async () => {
+  let r = await request('POST', `/session/${sessionId}/location`, { latitude: 31.2304, longitude: 121.4737 });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`location ${FAKE_UDID} set 31.2304,121.4737`));
+  r = await request('GET', `/session/${sessionId}/location`);
+  assert.deepEqual(r.json.value, { latitude: 31.2304, longitude: 121.4737 });
+  // 越界坐标 → 400
+  r = await request('POST', `/session/${sessionId}/location`, { latitude: 999, longitude: 0 });
+  assert.equal(r.status, 400);
+  r = await request('DELETE', `/session/${sessionId}/location`);
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`location ${FAKE_UDID} clear`));
+  r = await request('GET', `/session/${sessionId}/location`);
+  assert.deepEqual(r.json.value, { latitude: null, longitude: null });
+});
+
+test('system_bars / viewportRect / window size', async () => {
+  let r = await request('GET', `/session/${sessionId}/appium/device/system_bars`);
+  assert.deepEqual(r.json.value, { statusBar: { height: 59 } });
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: viewportRect', args: [] });
+  assert.deepEqual(r.json.value, { left: 0, top: 59, width: 402, height: 874 - 59 - 34 });
+  r = await request('GET', `/session/${sessionId}/window/size`);
+  assert.deepEqual(r.json.value, { width: 402, height: 874 });
+});
+
+test('mobile: openURL / type / swipeFromElementToElement', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: openURL', args: [{ url: 'iuiauto://demo' }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(fake.state.calls.some((c) => c.action === 'open_url' && c.params.url === 'iuiauto://demo'));
+  const textBefore = fake.state.text;
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: type', args: [{ text: 'typing' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.text, textBefore + 'typing');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: swipeFromElementToElement',
+    args: [{ startElement: { ELEMENT: buttonId }, endElement: { ELEMENT: labelId } }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(fake.state.lastGesture.action, 'swipe');
+  assert.equal(fake.state.lastGesture.fromX, 60);   // button rect 10,20,100,40 中心
+  assert.equal(fake.state.lastGesture.toX, 110);    // label rect 10,80,200,20 中心
+});
+
+test('mobile: getAlertButtons / selectAlertButton', async () => {
+  fake.state.alertVisible = true;
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getAlertButtons', args: [] });
+  assert.deepEqual(r.json.value, ['取消', '确定']);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectAlertButton', args: [{ buttonLabel: '取消' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.clicked, '取消');
+  assert.equal(fake.state.lastClickedAlertButton, '取消');
+  assert.equal(fake.state.alertVisible, false);
+  // 不存在的按钮 → 500 + 明确报错
+  fake.state.alertVisible = true;
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectAlertButton', args: [{ buttonLabel: '不存在的' }],
+  });
+  assert.equal(r.status, 500);
+  assert.match(r.json.value.message, /没有按钮/);
+  fake.state.alertVisible = false;
+});
+
+test('appium settings: snapshotMaxDepth passes to page_source', async () => {
+  await request('POST', `/session/${sessionId}/appium/settings`, { settings: { snapshotMaxDepth: 4 } });
+  await request('GET', `/session/${sessionId}/source`);
+  const lastCall = [...fake.state.calls].reverse().find((c) => c.action === 'page_source');
+  assert.equal(lastCall.params.maxDepth, 4);
+  await request('POST', `/session/${sessionId}/appium/settings`, { settings: { snapshotMaxDepth: 0 } });
+});
+
+test('mobile: launchApp with arguments/environment (simctl launch)', async () => {
+  // 其他 App：带启动参数与环境变量冷启动
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: launchApp',
+    args: [{ bundleId: 'com.other.app', arguments: ['-debug', '--scene=demo'], environment: { DEMO_MODE: '1' } }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(
+    `launch --terminate-running-process ${FAKE_UDID} com.other.app -debug --scene=demo`));
+  // 当前 App：terminateRunningProcess 会重启 → 自动等重连
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: launchApp', args: [] });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(
+    `launch --terminate-running-process ${FAKE_UDID} com.iuiauto.example`));
+});
+
+test('mobile: setStatusBars / resetStatusBar (simctl status_bar)', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setStatusBars',
+    args: [{ time: '9:41', batteryLevel: 80, batteryState: 'charging', wifiBars: 3, operatorName: 'IUIAuto', dataNetwork: '5g' }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(
+    `status_bar ${FAKE_UDID} override --time 9:41 --dataNetwork 5g --wifiBars 3 --operatorName IUIAuto --batteryState charging --batteryLevel 80`));
+  // 非法值 → 400
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setStatusBars', args: [{ batteryLevel: 200 }],
+  });
+  assert.equal(r.status, 400);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: setStatusBars', args: [{}] });
+  assert.equal(r.status, 400);
+  // 重置
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: resetStatusBar', args: [] });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`status_bar ${FAKE_UDID} clear`));
+});
+
+test('mobile: addMedia (simctl addmedia, base64 → temp file)', async () => {
+  // 1x1 PNG
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const payloadsBefore = simctlFake.calls.length;
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: addMedia', args: [{ files: [{ payload: png }, { payload: png, ext: 'jpg' }] }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.added, 2);
+  const mediaCalls = simctlFake.calls.slice(payloadsBefore).filter((c) => c.startsWith('addmedia'));
+  assert.equal(mediaCalls.length, 1);
+  assert.match(mediaCalls[0], /\.png \S+\.jpg$/);
+  // 本地绝对路径形式（fake 容器目录真实存在）
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: addMedia', args: [{ media: [{ path: simctlFake.container }] }],
+  });
+  assert.equal(r.json.value.added, 1);
+  // 不存在路径 → 404
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: addMedia', args: [{ files: [{ path: '/no/such/media.png' }] }],
+  });
+  assert.equal(r.status, 404);
+});
+
+test('mobile: activeAppInfo + window position/maximize', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: activeAppInfo', args: [] });
+  assert.equal(r.json.value.bundleId, 'com.iuiauto.example');
+  assert.equal(r.json.value.appVersion, '1.0');
+  r = await request('GET', `/session/${sessionId}/window/position`);
+  assert.deepEqual(r.json.value, { x: 0, y: 0 });
+  r = await request('POST', `/session/${sessionId}/window/maximize`);
+  assert.equal(r.json.value.width, 402);
+});
+
+test('real device: activateApp with launch options → unsupported', async () => {
+  const realFake = createFakeApp('iPhone17,1');
+  const realHello = {
+    type: 'hello',
+    agent: 'IUIAuto',
+    version: '1.0.0',
+    environment: { systemVersion: '26.5', deviceModel: 'iPhone17,1' },
+    actions: [],
+  };
+  const realBridge = createAppiumBridge({
+    send: realFake.send,
+    getHello: () => realHello,
+    sessionWaitMs: 500,
+    log: () => {},
+    simctl: simctlFake.simctl,
+  });
+  await new Promise((resolve) => realBridge.server.listen(0, '127.0.0.1', resolve));
+  const realBase = `http://127.0.0.1:${realBridge.server.address().port}`;
+  const post = async (path, body) => {
+    const response = await fetch(realBase + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    });
+    return { status: response.status, json: await response.json() };
+  };
+  const created = await post('/session', {
+    capabilities: { alwaysMatch: { platformName: 'iOS', 'appium:automationName': 'IUIAuto' } },
+  });
+  const sid = created.json.value.sessionId;
+  let r = await post(`/session/${sid}/execute/sync`, {
+    script: 'mobile: activateApp', args: [{ bundleId: 'com.iuiauto.example', arguments: ['-d'] }],
+  });
+  assert.equal(r.status, 500);
+  assert.equal(r.json.value.error, 'unsupported operation');
+  // 无参数激活当前 App 仍 no-op 成功
+  r = await post(`/session/${sid}/execute/sync`, { script: 'mobile: activateApp', args: [] });
+  assert.equal(r.status, 200);
+  await realBridge.close();
+});
+
+test('mobile: source format=json (view tree)', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: source', args: [{ format: 'json' }],
+  });
+  assert.equal(r.status, 200);
+  const tree = JSON.parse(r.json.value);
+  assert.equal(tree.windows[0].identifier, 'window.main');
+  // 默认仍是 xml
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: source', args: [] });
+  assert.match(String(r.json.value), /^\s*<\?xml/);
+});
+
+test('mobile: getStatusBars reads simctl status_bar list', async () => {
+  // 先设覆盖 → list 应带出值
+  await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setStatusBars', args: [{ time: '9:41', batteryLevel: 90 }],
+  });
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getStatusBars', args: [] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.value.overrides, { time: '09:41', batteryLevel: 90, batteryState: '2' });
+  // 重置后覆盖清空
+  await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: resetStatusBar', args: [] });
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getStatusBars', args: [] });
+  assert.deepEqual(r.json.value.overrides, {});
+});
+
+test('mobile: setGeoLocation / getGeoLocation aliases', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setGeoLocation', args: [{ latitude: 39.9042, longitude: 116.4074 }],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(simctlFake.calls.includes(`location ${FAKE_UDID} set 39.9042,116.4074`));
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getGeoLocation', args: [] });
+  assert.deepEqual(r.json.value, { latitude: 39.9042, longitude: 116.4074 });
+});
+
+test('POST /session/:id/appium/compare_images endpoint', async () => {
+  const r = await request('POST', `/session/${sessionId}/appium/compare_images`, { firstImage: 'GOOD_BASELINE' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.pass, true);
+});
+
+test('mobile: selectPickerWheelValue (order/offset)', async () => {
+  const find = await request('POST', `/session/${sessionId}/element`, { using: 'accessibility id', value: 'picker.wheel' });
+  const pickerId = find.json.value[ELEMENT_KEY];
+  const swipesBefore = fake.state.calls.filter((c) => c.action === 'swipe').length;
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: pickerId }, order: 'next' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.selection.row, 1, '滑动未变化时原生选择兜底到下一行');
+  const swipes = fake.state.calls.filter((c) => c.action === 'swipe').slice(swipesBefore);
+  assert.equal(swipes.length, 1);
+  assert.equal(swipes[0].params.fromY, 475, '从 picker 中心（400+150/2）起滑');
+  assert.ok(swipes[0].params.toY > 475, 'next 手指向下滑');
+  // previous 反向
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: pickerId }, order: 'previous', offset: 0.5 }],
+  });
+  const swipes2 = fake.state.calls.filter((c) => c.action === 'swipe').slice(swipesBefore + 1);
+  assert.ok(swipes2[0].params.toY < 475, 'previous 手指向上滑');
+  assert.equal(Math.round(swipes2[0].params.toY), Math.round(475 - 150 * 0.5));
+  // first：多步滚到顶
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: pickerId }, order: 'first' }],
+  });
+  const swipes3 = fake.state.calls.filter((c) => c.action === 'swipe').slice(swipesBefore + 2);
+  assert.equal(swipes3.length, 12);
+  // 非法 order → 400
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: selectPickerWheelValue', args: [{ element: { ELEMENT: pickerId }, order: 'jump' }],
+  });
+  assert.equal(r.status, 400);
+});
+
+test('mobile: getAppStrings reads bundle Localizable.strings', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: getAppStrings', args: [{ language: 'zh-Hans' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.language, 'zh-Hans');
+  assert.equal(r.json.value.strings['demo.greeting'], '你好，IUIAuto');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: getAppStrings', args: [{ language: 'en' }],
+  });
+  assert.equal(r.json.value.strings['demo.greeting'], 'Hello, IUIAuto');
+  // 未知语言回退 en/Base
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: getAppStrings', args: [{ language: 'fr' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.strings['demo.greeting'], 'Hello, IUIAuto');
+});
+
+test('mobile: getClipboard / setClipboard aliases', async () => {
+  let r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: setClipboard', args: [{ content: '剪贴板别名' }],
+  });
+  assert.equal(r.status, 200);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getClipboard', args: [] });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value, '剪贴板别名');
+});
+
 test('real device: host-side management returns unsupported', async () => {
   const realFake = createFakeApp('iPhone17,1');
   const realHello = {
     type: 'hello',
     agent: 'IUIAuto',
-    version: '0.4.0',
+    version: '0.5.0',
     environment: { systemVersion: '26.5', deviceModel: 'iPhone17,1' },
     actions: [],
   };
@@ -830,13 +1548,29 @@ test('real device: host-side management returns unsupported', async () => {
     });
     return { status: response.status, json: await response.json() };
   };
+  // appium:orientation capability：建会话即设置方向
+  // appium:newCommandTimeout=3：空闲后自动结束会话
   const created = await post('/session', {
-    capabilities: { alwaysMatch: { platformName: 'iOS', 'appium:automationName': 'IUIAuto' } },
+    capabilities: { alwaysMatch: {
+      platformName: 'iOS',
+      'appium:automationName': 'IUIAuto',
+      'appium:orientation': 'LANDSCAPE',
+      'appium:newCommandTimeout': 3,
+    } },
   });
   const sid = created.json.value.sessionId;
+  assert.equal(realFake.state.orientation, 'LANDSCAPE');
   const simctlCallsBefore = simctlFake.calls.length;
 
   let r = await post(`/session/${sid}/appium/device/terminate_app`, { appId: 'com.any.app' });
+  assert.equal(r.status, 500);
+  assert.equal(r.json.value.error, 'unsupported operation');
+  r = await post(`/session/${sid}/execute/sync`, { script: 'mobile: setAppearance', args: [{ style: 'dark' }] });
+  assert.equal(r.status, 500);
+  assert.equal(r.json.value.error, 'unsupported operation');
+  r = await post(`/session/${sid}/execute/sync`, {
+    script: 'mobile: setPermission', args: [{ service: 'photos', state: 'granted' }],
+  });
   assert.equal(r.status, 500);
   assert.equal(r.json.value.error, 'unsupported operation');
   // 真机激活"当前 App"仍可用（App 本就在前台）
@@ -849,7 +1583,22 @@ test('real device: host-side management returns unsupported', async () => {
   assert.equal(r.json.value, 0);
   assert.equal(simctlFake.calls.length, simctlCallsBefore);
 
-  await fetch(`${realBase}/session/${sid}`, { method: 'DELETE' });
+  // appium:newCommandTimeout=3：不再发命令后，会话应自动结束（用根路径轮询，不刷新计时）
+  const expired = await (async () => {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const status = await fetch(`${realBase}/`).then((x) => x.json()).catch(() => null);
+      if (status && status.value.session === null) return true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return false;
+  })();
+  assert.equal(expired, true, '会话应在 newCommandTimeout 空闲后自动结束');
+  const gone = await fetch(`${realBase}/session/${sid}/source`).then((x) => x.status);
+  assert.equal(gone, 404);
+  const events = await fetch(`${realBase}/events`).then((x) => x.json());
+  assert.ok(events.value.events.unexpectedShutdown?.length >= 1, '应记录 unexpectedShutdown 事件');
+
   await realBridge.close();
 });
 
@@ -863,6 +1612,29 @@ test('W3C active element endpoint', async () => {
 test('mobile: execute commands', async () => {
   let r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: deviceInfo', args: [] });
   assert.equal(r.json.value.name, 'iPhone 17 Pro');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getAgentCapabilities', args: [] });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.limits.queueCapacity, 100);
+  assert.equal(r.json.value.features.pickerSelection, true);
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: accessibilityAudit', args: [{ maxIssues: 1 }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.issueCount, 2);
+  assert.equal(r.json.value.returnedCount, 1);
+  assert.equal(r.json.value.issues[0].reason, 'missing_name');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: waitForElement', args: [{ element: { ELEMENT: buttonId }, state: 'visible', timeout: 2 }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.state, 'visible');
+  assert.equal(r.json.value.value, 'btn.counter');
+  r = await request('POST', `/session/${sessionId}/execute/sync`, {
+    script: 'mobile: waitForAttribute', args: [{ using: 'accessibility id', value: 'label.counter', attribute: 'text', operator: 'contains', expected: 'Count' }],
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.value.actual, 'Count');
+  assert.equal(r.json.value.operator, 'contains');
   r = await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: setPasteboard', args: [{ text: 'xyz' }] });
   assert.equal(r.status, 200);
   assert.equal((await request('POST', `/session/${sessionId}/execute/sync`, { script: 'mobile: getPasteboard', args: [] })).json.value, 'xyz');
@@ -904,6 +1676,24 @@ test('DELETE /session stops active recording', async () => {
   const after = await request('GET', `/session/${sessionId}/source`);
   assert.equal(after.status, 404);
   assert.equal(after.json.value.error, 'invalid session id');
+});
+
+test('POST /session with appium:forceAppLaunch restarts host app', async () => {
+  const r = await request('POST', '/session', {
+    capabilities: { alwaysMatch: {
+      platformName: 'iOS',
+      'appium:automationName': 'IUIAuto',
+      'appium:forceAppLaunch': true,
+    } },
+  });
+  assert.equal(r.status, 200);
+  assert.ok(r.json.value.sessionId);
+  assert.ok(simctlFake.calls.includes(`terminate ${FAKE_UDID} com.iuiauto.example`));
+  assert.ok(simctlFake.calls.includes(`launch ${FAKE_UDID} com.iuiauto.example`));
+  // 事件流包含两次会话创建
+  const events = await request('GET', '/events');
+  assert.ok(events.json.value.events.sessionRequested.length >= 2);
+  assert.ok(events.json.value.events.sessionStarted.length >= 2);
 });
 
 // ---------------------------------------------------------------------------

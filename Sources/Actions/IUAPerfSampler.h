@@ -42,6 +42,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 当前是否在区间采样中
 @property (nonatomic, readonly, getter=isSampling) BOOL sampling;
+@property (nonatomic, readonly) NSTimeInterval samplingInterval;
+@property (nonatomic, readonly) NSUInteger markLimit;
+@property (nonatomic, readonly) NSUInteger timelineLimit;
 
 /// 启动区间采样。interval 为采样周期（秒，0.1~5，默认 0.5）。
 /// 返回 NO 表示已在采样中。
@@ -54,9 +57,14 @@ NS_ASSUME_NONNULL_BEGIN
 ///   cpuSystemPercent: { ... },                   // 全系统 CPU（host 统计）
 ///   memoryMB:      { physMin, physAvg, physMax, residentMax },
 ///   fps:           { min, avg, max, p95 },      // 采样窗口内有帧才有效
-///   timeline: [ { t, cpu, physMB, fps }, ... ]  // 最多 600 点
+///   samplingInterval, totalSampleCount, droppedSamples, timelineTruncated,
+///   marks, markCount, droppedMarks, markLimit,
+///   timeline: [ { t, cpu, physMB, fps }, ... ]  // 最多保留 600 点
 /// }
 - (nullable NSDictionary<NSString *, id> *)stopSampling;
+
+/// 在采样区间内添加脚本节点标记；未采样、名称为空或达到 markLimit 时返回 nil
+- (nullable NSDictionary<NSString *, id> *)markWithLabel:(NSString *)label;
 
 /// 即时单点采样（轻量，不依赖 start）：{ cpuPercent, cpuSystemPercent,
 /// physFootprintMB, residentMB, fps, timestamp }

@@ -45,9 +45,16 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @interface IUAScreenshotService (Compare)
+/// 视觉对比允许的最大像素数
++ (NSUInteger)maxComparePixels;
 /// 与基线图逐像素对比（阈值百分比内 pass；尺寸不一致返回 sizeMismatch）
 + (nullable NSDictionary<NSString *, id> *)compareWithBaselineBase64:(NSString *)baselineBase64
                                                     thresholdPercent:(CGFloat)threshold;
+
+/// pixelTolerance 为单通道差异容差（0~255，默认 24）；返回差异像素数及 diffRect
++ (nullable NSDictionary<NSString *, id> *)compareWithBaselineBase64:(NSString *)baselineBase64
+                                                    thresholdPercent:(CGFloat)threshold
+                                                      pixelTolerance:(NSUInteger)pixelTolerance;
 @end
 
 NS_ASSUME_NONNULL_END

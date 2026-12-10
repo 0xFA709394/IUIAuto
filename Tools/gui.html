@@ -223,6 +223,7 @@
             <button class="btn success" onclick="scriptRun()">▶ 运行</button>
             <label class="inline"><input type="checkbox" id="optPerf" checked> 性能监测(CPU/内存/FPS)</label>
             <label class="inline"><input type="checkbox" id="optXctrace"> xctrace 录制</label>
+            <label class="inline"><input type="checkbox" id="optContinue"> 失败继续</label>
           </div>
         </div>
       </div>
@@ -272,6 +273,14 @@
           <textarea id="sourceView" readonly placeholder="点击「获取 XML」…" style="min-height:200px"></textarea>
         </div>
         <div class="card">
+          <h3>无障碍 / 可自动化性检查</h3>
+          <div class="row">
+            <button class="btn primary" onclick="runAccessibilityAudit()">开始检查</button>
+            <span class="inline">缺失名称 / 重复 id / 隐藏无障碍元素 / 过小点击目标</span>
+          </div>
+          <pre id="auditResult" class="loc-result">点击「开始检查」获取问题列表…</pre>
+        </div>
+        <div class="card">
           <h3>设备 / 系统能力</h3>
           <div class="row">
             <button class="btn" onclick="deviceAction('device_info')">设备信息</button>
@@ -302,6 +311,10 @@
         <div class="card">
           <h3>运行报告</h3>
           <div class="report-summary" id="reportSummary">尚未运行</div>
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn" onclick="downloadReport('json')">下载 JSON</button>
+            <button class="btn" onclick="downloadReport('junit')">下载 JUnit XML</button>
+          </div>
           <table id="reportTable"><thead><tr><th style="width:50px">行</th><th style="width:70px">类型</th><th style="width:46px">结果</th><th>描述</th><th>详情</th></tr></thead><tbody></tbody></table>
           <img id="failShotImg" class="fail-shot" style="display:none">
         </div>
@@ -399,7 +412,7 @@ function handle(msg) {
     case 'run_done':
       if (msg.error) { document.getElementById('reportSummary').innerHTML = `<span class="badge fail">失败</span> ${msg.error}`; break; }
       document.getElementById('reportSummary').innerHTML =
-        `<span class="badge ${msg.ok ? 'pass' : 'fail'}">${msg.ok ? '全部通过 ✅' : '失败 ❌'}</span> ${msg.passed}/${msg.total} 步通过`;
+        `<span class="badge ${msg.ok ? 'pass' : 'fail'}">${msg.ok ? '全部通过 ✅' : '失败 ❌'}</span> ${msg.passed}/${msg.total} 步通过${msg.skipped ? `（跳过 ${msg.skipped}）` : ''}`;
       if (msg.failShot) {
         const img = document.getElementById('failShotImg');
         img.src = msg.failShot; img.style.display = 'block';
@@ -408,6 +421,16 @@ function handle(msg) {
       toast(msg.ok ? `运行通过 ${msg.passed}/${msg.total}` : `运行失败（${msg.passed}/${msg.total}）`, msg.ok ? 'ok' : 'err');
       refreshShot(1);
       break;
+    case 'report_export': {
+      const blob = new Blob([msg.content], { type: msg.format === 'junit' ? 'application/xml' : 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = msg.filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast('报告已导出', 'ok');
+      break;
+    }
     case 'rpc_ok': toast(msg.message, 'ok'); send({ type: 'dsl_list' }); break;
     case 'rpc_error': toast(msg.error, 'err'); break;
   }
@@ -612,9 +635,10 @@ function scriptDelete() {
 function scriptRun() {
   const content = val('scriptEditor');
   if (!content.trim()) { toast('脚本为空', 'err'); return; }
-  send({ type: 'run', content,
+  send({ type: 'run', content, name: currentScript || '未保存脚本.txt',
          perf: document.getElementById('optPerf').checked,
-         xctrace: document.getElementById('optXctrace').checked });
+         xctrace: document.getElementById('optXctrace').checked,
+         continueOnFailure: document.getElementById('optContinue').checked });
 }
 
 // ---------------------------------------------------------------- Appium 元素 / 设备
@@ -657,6 +681,27 @@ async function locatorAction(action) {
   }
   if (action === 'click') setTimeout(() => refreshShot(0), 400);
 }
+async function runAccessibilityAudit() {
+  const reply = await rpc({ type: 'send', action: 'accessibility_audit', params: { maxIssues: 200 } });
+  const view = document.getElementById('auditResult');
+  if (!reply.ok) {
+    view.textContent = `检查失败: ${reply.error || '未知错误'}`;
+    return;
+  }
+  const data = reply.data ?? {};
+  const issues = data.issues ?? [];
+  const lines = [
+    `共 ${data.totalViews ?? 0} 个视图 / ${data.interactiveViews ?? 0} 个交互元素；发现 ${data.issueCount ?? 0} 个问题`,
+    data.truncated ? `仅展示前 ${data.returnedCount ?? issues.length} 条` : '',
+  ];
+  for (const issue of issues) {
+    const rect = issue.rect ?? {};
+    lines.push(`[${issue.severity ?? 'warning'}] ${issue.reason}: ${issue.identifier || issue.label || issue.xpath || '(未知元素)'} @ ${Math.round(rect.x ?? 0)},${Math.round(rect.y ?? 0)} ${Math.round(rect.width ?? 0)}x${Math.round(rect.height ?? 0)}\n  建议: ${issue.suggestion ?? ''}`);
+  }
+  view.textContent = lines.filter(Boolean).join('\n');
+  toast(`检查完成：${data.issueCount ?? 0} 个问题`, data.issueCount > 0 ? 'err' : 'ok');
+}
+
 async function loadSource() {
   const reply = await rpc({ type: 'send', action: 'page_source', params: {} });
   if (!reply.ok) { toast(reply.error || '获取源码失败', 'err'); return; }
@@ -705,12 +750,15 @@ async function alertAction(action) {
 }
 
 // ---------------------------------------------------------------- 报告 & 日志
+function downloadReport(format) {
+  send({ type: 'export_report', format });
+}
 function addReportRow(r) {
   const tbody = document.querySelector('#reportTable tbody');
   const tr = document.createElement('tr');
-  const kindText = { action: '操作', shot: '截图', assert: '断言' }[r.kind] ?? r.kind;
+  const kindText = { action: '操作', shot: '截图', assert: '断言', condition: '条件' }[r.kind] ?? r.kind;
   tr.innerHTML = `<td>${r.line}</td><td>${kindText}</td>
-    <td class="${r.pass ? 'ok-text' : 'err-text'}">${r.pass ? '✓' : '✗'}</td>
+    <td class="${r.pass && !r.skipped ? 'ok-text' : (r.skipped ? 'inline' : 'err-text')}">${r.skipped ? '跳过' : (r.pass ? '✓' : '✗')}</td>
     <td><code>${esc(r.desc).slice(0, 80)}</code></td><td>${esc(r.detail ?? '')}</td>`;
   tbody.appendChild(tr);
 }

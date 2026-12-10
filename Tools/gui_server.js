@@ -25,6 +25,7 @@ import { runSteps } from './iua_runner.js';
 import { startXctraceRecording } from './iua_perf.js';
 import { ensurePortFree, handleListenError, APP_BUNDLE_ID } from './iua_ports.js';
 import { createAppiumBridge } from './appium_bridge.js';
+import { createReport, toJUnit } from './iua_report.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
@@ -57,7 +58,7 @@ let appHello = null;
 function sendToApp(action, params = {}, timeoutSec = 20) {
   return new Promise((resolve) => {
     if (!appSocket || appSocket.readyState !== 1) { resolve({ ok: false, error: 'App 未连接' }); return; }
-    const id = `g-${++appSeq}`;
+    const id = `g-${process.pid.toString(36)}-${Date.now().toString(36)}-${++appSeq}`;
     const timer = setTimeout(() => { appPending.delete(id); resolve({ ok: false, error: `超时 ${timeoutSec}s` }); }, timeoutSec * 1000);
     appPending.set(id, { resolve, timer });
     try {
@@ -112,6 +113,13 @@ appWss.on('connection', (ws) => {
       broadcast({ type: 'app_state', connected: true, hello: msg });
     } else if (msg.type === 'log') {
       broadcast({ type: 'app_log', level: msg.level, message: msg.message });
+      if (appiumBridge) {
+        const levels = ['debug', 'info', 'warn', 'error'];
+        appiumBridge.pushAppLog({
+          level: levels[msg.level] ?? String(msg.level ?? 'info'),
+          message: msg.message,
+        });
+      }
     }
   });
 });
@@ -119,6 +127,14 @@ appWss.on('connection', (ws) => {
 // ---------------------------------------------------------------- 浏览器连接与控制协议
 const browserSockets = new Set();
 let running = false;
+let lastRunReport = null;
+
+function saveRunReport({ scriptFile, steps, outcome, startedAt, performance = null, xctrace = null }) {
+  lastRunReport = {
+    report: createReport({ scriptFile, steps, outcome, startedAt, finishedAt: new Date(), performance, xctrace }),
+    steps,
+  };
+}
 
 function broadcast(obj) {
   const text = JSON.stringify(obj);
@@ -145,7 +161,15 @@ const httpServer = createServer((req, res) => {
   }
 });
 
-const browserWss = new WebSocketServer({ server: httpServer, path: '/ws' });
+httpServer.requestTimeout = 15000;
+httpServer.headersTimeout = 5000;
+httpServer.maxHeadersCount = 50;
+httpServer.on('clientError', (error, socket) => {
+  console.log('[gui] HTTP 客户端错误:', error.message);
+  if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+});
+
+const browserWss = new WebSocketServer({ server: httpServer, path: '/ws', maxPayload: 2 * 1024 * 1024 });
 browserWss.on('connection', (ws) => {
   browserSockets.add(ws);
   console.log('[gui] 浏览器已连接');
@@ -196,16 +220,39 @@ browserWss.on('connection', (ws) => {
           safeSend(ws, JSON.stringify({ type: 'dsl_text', text: stepsToDSL(msg.steps ?? []) }));
           break;
         }
+        case 'export_report': {
+          if (!lastRunReport) {
+            safeSend(ws, JSON.stringify({ type: 'rpc_error', error: '尚未运行脚本，暂无可导出的报告' }));
+            break;
+          }
+          const format = msg.format === 'junit' ? 'junit' : 'json';
+          const content = format === 'junit'
+            ? toJUnit(lastRunReport.report, lastRunReport.steps)
+            : JSON.stringify(lastRunReport.report, null, 2) + '\n';
+          safeSend(ws, JSON.stringify({
+            type: 'report_export', format, content,
+            filename: `iuiauto_${Date.now()}.${format === 'junit' ? 'xml' : 'json'}`,
+          }));
+          break;
+        }
         case 'run': {
           if (running) { safeSend(ws, JSON.stringify({ type: 'run_done', passed: 0, total: 0, ok: false, error: '已有脚本在运行' })); break; }
           let steps;
           try {
             steps = parseScript(String(msg.content ?? ''));
           } catch (e) {
-            safeSend(ws, JSON.stringify({ type: 'run_done', passed: 0, total: 0, ok: false, error: `脚本解析失败: ${e.message}` }));
+            saveRunReport({
+              scriptFile: msg.name || 'gui-script.txt', steps: [], startedAt: new Date(),
+              outcome: { ok: false, total: 1, passed: 0,
+                results: [{ index: 0, line: 0, kind: 'parse', desc: '脚本解析失败', pass: false,
+                  attempts: 1, durationMs: 0, detail: e.message, aborted: true }] },
+            });
+            safeSend(ws, JSON.stringify({ type: 'run_done', passed: 0, total: 1, ok: false, error: `脚本解析失败: ${e.message}` }));
             break;
           }
           running = true;
+          lastRunReport = null;
+          const startedAt = new Date();
           const perfOn = !!msg.perf;
           const xctraceOn = !!msg.xctrace;
           let perfStopped = false;
@@ -235,7 +282,8 @@ browserWss.on('connection', (ws) => {
                 }
               }
 
-              const outcome = await runSteps(steps, sendToApp, (r) => broadcast({ type: 'run_progress', ...r }));
+              const outcome = await runSteps(steps, sendToApp, (r) => broadcast({ type: 'run_progress', ...r }),
+                { continueOnFailure: !!msg.continueOnFailure });
 
               const perfData = perfOn ? ((await sendToApp('perf_stop')).data ?? null) : null;
               if (perfOn) perfStopped = true;
@@ -251,13 +299,21 @@ browserWss.on('connection', (ws) => {
                 const s = await sendToApp('screenshot', { quality: 1 });
                 if (s.ok) failShot = `data:image/png;base64,${s.data.image}`;
               }
-              finishRun({ passed: outcome.passed, total: outcome.total, ok: outcome.ok,
+              saveRunReport({ scriptFile: msg.name || 'gui-script.txt', steps, outcome, startedAt,
+                performance: perfData, xctrace: xctraceResult });
+              finishRun({ passed: outcome.passed, total: outcome.total, skipped: outcome.skipped ?? 0, ok: outcome.ok,
                           failShot, perf: perfData, xctrace: xctraceResult });
             } catch (runError) {
               if (perfOn && !perfStopped) {
                 try { await sendToApp('perf_stop'); } catch { /* ignore */ }
                 perfStopped = true;
               }
+              saveRunReport({
+                scriptFile: msg.name || 'gui-script.txt', steps, startedAt,
+                outcome: { ok: false, total: Math.max(steps.length, 1), passed: 0,
+                  results: [{ index: 0, line: 0, kind: 'runtime', desc: '运行异常', pass: false,
+                    attempts: 1, durationMs: 0, detail: runError.message, aborted: true }] },
+              });
               finishRun({ passed: 0, total: steps.length, ok: false,
                           error: `运行异常: ${runError.message}`, perf: null, xctrace: null });
             } finally {
