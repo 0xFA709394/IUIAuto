@@ -191,4 +191,40 @@ const stateOutcome = await runSteps(parseScript('断言未选中 switch.demo\n�
   async () => ({ ok: true, data: { selected: false, focused: true } }));
 assert.equal(stateOutcome.ok, true);
 
-console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/数量与状态断言）');
+// 单步执行异常（send reject / 正则非法 / 写盘失败）必须隔离为一步失败，不能中断整个脚本
+const throwOutcome = await runSteps(parseScript('探活\n断言存在 label.ok\n探活'), async (action) => {
+  if (action === 'element_info') throw new Error('socket 已断开');
+  return { ok: true, data: {} };
+});
+assert.equal(throwOutcome.ok, false);
+assert.equal(throwOutcome.results.length, 2);
+assert.equal(throwOutcome.results[0].pass, true);
+assert.equal(throwOutcome.results[1].pass, false);
+assert.equal(throwOutcome.results[1].aborted, true);
+assert.match(throwOutcome.results[1].detail, /执行异常.*socket 已断开/);
+
+// 异常也参与重试：首次抛错、第二次成功应记为通过
+let flakyCalls = 0;
+const flakyOutcome = await runSteps(parseScript('重试 2 0.1 探活'), async () => {
+  flakyCalls++;
+  if (flakyCalls === 1) throw new Error('瞬时断开');
+  return { ok: true, data: {} };
+});
+assert.equal(flakyOutcome.ok, true);
+assert.equal(flakyOutcome.results[0].attempts, 2);
+
+// 进度回调抛错不影响执行结果
+const progressOutcome = await runSteps(parseScript('探活'), async () => ({ ok: true, data: {} }), () => {
+  throw new Error('UI 回调异常');
+});
+assert.equal(progressOutcome.ok, true);
+
+// 正则非法（手工构造步骤绕过解析器校验）同样只失败一步
+const badRegexOutcome = await runSteps([{
+  type: 'variable', name: 'n', locator: { using: 'accessibility id', value: 'label.counter' },
+  attribute: 'text', pattern: '(', line: 1,
+}], async () => ({ ok: true, data: { text: 'x' } }));
+assert.equal(badRegexOutcome.ok, false);
+assert.match(badRegexOutcome.results[0].detail, /执行异常/);
+
+console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/数量与状态断言/异常隔离）');

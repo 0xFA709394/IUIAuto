@@ -214,12 +214,21 @@ async function runScript() {
     }
   }
 
-  const outcome = await runSteps(steps, send,
-    (r) => console.log(`${r.skipped ? '↷ 跳过' : (r.pass ? '✓' : '✗')} L${String(r.line).padStart(3)} ${r.desc} ${r.pass ? '' : '— ' + r.detail}`),
-    {
-      shotSaver: async (file, base64) => writeFileSync(file, Buffer.from(base64, 'base64')),
-      textSaver: async (file, text) => writeFileSync(file, text, 'utf8'),
-    });
+  let outcome;
+  try {
+    outcome = await runSteps(steps, send,
+      (r) => console.log(`${r.skipped ? '↷ 跳过' : (r.pass ? '✓' : '✗')} L${String(r.line).padStart(3)} ${r.desc} ${r.pass ? '' : '— ' + r.detail}`),
+      {
+        shotSaver: async (file, base64) => writeFileSync(file, Buffer.from(base64, 'base64')),
+        textSaver: async (file, text) => writeFileSync(file, text, 'utf8'),
+      });
+  } catch (error) {
+    // 执行器自身异常也必须留下失败报告，便于 CI 定位
+    console.error(`执行器异常: ${error.message}`);
+    outcome = { ok: false, total: Math.max(steps.length, 1), passed: 0,
+      results: [{ index: 0, line: 0, kind: 'runtime', desc: '执行器异常', pass: false,
+        attempts: 1, durationMs: 0, detail: error.message, aborted: true }] };
+  }
 
   if (!outcome.ok) await saveShot('fail.png');
 

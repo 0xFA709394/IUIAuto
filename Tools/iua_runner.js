@@ -44,6 +44,18 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
         pass: false, detail: '请至少添加一条动作或断言', attempts: 1, durationMs: 0, aborted: true }] };
   }
   const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
+  // 进度回调属于调用方的 UI/日志逻辑，抛错不应中断脚本执行
+  let progressWarned = false;
+  const notify = (result) => {
+    try {
+      onProgress(result);
+    } catch (error) {
+      if (!progressWarned) {
+        progressWarned = true;
+        console.error(`进度回调异常（已忽略，继续执行）: ${error.message}`);
+      }
+    }
+  };
 
   for (let i = 0; i < steps.length; i++) {
     let step;
@@ -53,7 +65,7 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       const result = { index: i, total, line: steps[i].line, kind: 'variable', desc: '变量替换失败',
         pass: false, detail: error.message, attempts: 1, durationMs: 0, aborted: true };
       results.push(result);
-      onProgress(result);
+      notify(result);
       break;
     }
     const stepStartedAt = Date.now();
@@ -67,6 +79,7 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       desc = '';
       kind = 'action';
 
+    try {
     if (step.type === 'set_variable') {
       kind = 'variable';
       desc = `设置变量 ${step.name}`;
@@ -196,6 +209,13 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       pass = a.pass;
       detail = a.detail;
     }
+    } catch (error) {
+      // 单步执行异常（send 实现 reject、正则非法、写盘失败等）隔离为这一步失败，
+      // 不能让整个脚本崩溃而丢失后续报告
+      pass = false;
+      detail = `执行异常: ${error?.message ?? error}`;
+      if (!desc) desc = `${step.type} 执行异常`;
+    }
 
       if (pass) {
         if (attempt > 1) detail = `第 ${attempt} 次尝试成功${detail ? `：${detail}` : ''}`;
@@ -210,7 +230,7 @@ export async function runSteps(steps, send, onProgress = () => {}, opts = {}) {
       attempts: Math.min(attempt, maxAttempts), durationMs: Date.now() - stepStartedAt,
       optional: !!step.optional, skipped: !!step.optional && !pass, aborted: false };
     results.push(result);
-    onProgress(result);
+    notify(result);
     if (!pass && !result.skipped) {
       // 必需步骤失败即停；可选步骤跳过并继续
       result.aborted = true;

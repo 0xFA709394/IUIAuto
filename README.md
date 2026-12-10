@@ -241,6 +241,8 @@ node run_script.js --json-report=report.json --junit=report.xml 用例1.txt
 
 JSON 包含完整步骤、状态和性能数据；JUnit XML 使用标准 `testsuite/testcase/failure/skipped`，可直接接入 Jenkins、GitLab CI 等。报告采用原子写入，避免读到半成品。
 
+执行器对单步内部异常（连接中断、非法正则、写盘失败、进度回调抛错）做隔离：该步记为失败并输出「执行异常: …」，再按重试/可选/必 fail 即停规则处理，报告照常生成；CLI 侧还有兜底，执行器整体抛错时同样输出 failed 报告而不是崩溃退出。
+
 ### DSL 命令速查（中文/英文等价）
 
 | 中文 | 英文 | 示例 |
