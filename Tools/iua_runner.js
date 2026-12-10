@@ -268,9 +268,15 @@ async function runAssert(step, send) {
       ? { pass: enabled, detail: enabled ? '可用' : '不可用' }
       : { pass: !enabled, detail: enabled ? '仍可用' : '已禁用' };
   }
-  if (kind === 'selected') {
+  if (kind === 'selected' || kind === 'unselected') {
     const selected = data.selected === true;
-    return { pass: selected, detail: selected ? '已选中' : '未选中' };
+    const pass = kind === 'selected' ? selected : !selected;
+    return { pass, detail: selected ? '已选中' : '未选中' };
+  }
+  if (kind === 'focused' || kind === 'unfocused') {
+    const focused = data.focused === true;
+    const pass = kind === 'focused' ? focused : !focused;
+    return { pass, detail: focused ? '已聚焦' : '未聚焦' };
   }
   if (kind === 'attribute_equals' || kind === 'attribute_contains') {
     const attribute = step.attribute ?? '';

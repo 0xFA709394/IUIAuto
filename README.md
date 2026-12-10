@@ -268,6 +268,7 @@ JSON 包含完整步骤、状态和性能数据；JUnit XML 使用标准 `testsu
 | 查找 <定位> | find | `查找 class=UISlider`（Appium 定位策略） |
 | 断言属性 <定位> <属性> 包含/等于 值 | assert-attr | `断言属性 id=slider.demo value 等于 50` |
 | 断言显示/隐藏/可用/不可用/选中 <定位> | assert-* | `断言显示 label=提交` |
+| 断言未选中/聚焦/失焦 <定位> | assert-* | `断言聚焦 field.input` / `断言失焦 field.input` |
 | 元素截图 <定位> [文件] | element-shot | `元素截图 xpath=... btn.png` |
 | 页面源码 [文件] | source | `页面源码 source.xml` |
 | 剪贴板 设置/获取 [文本] | clipboard | `剪贴板 设置 手机号` |

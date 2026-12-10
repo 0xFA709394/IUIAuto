@@ -65,6 +65,9 @@ const ALIASES = {
   '断言可用': 'aenabled', 'assert-enabled': 'aenabled',
   '断言不可用': 'adisabled', 'assert-disabled': 'adisabled',
   '断言选中': 'aselected', 'assert-selected': 'aselected',
+  '断言未选中': 'aunselected', 'assert-unselected': 'aunselected',
+  '断言聚焦': 'afocused', 'assert-focused': 'afocused',
+  '断言失焦': 'aunfocused', 'assert-unfocused': 'aunfocused',
   '页面源码': 'source', 'source': 'source', 'pagesource': 'source', 'page-source': 'source',
   '元素截图': 'eshot', 'element-shot': 'eshot', 'element-screenshot': 'eshot', '元素截屏': 'eshot',
   '剪贴板': 'clipboard', 'clipboard': 'clipboard',
@@ -671,11 +674,13 @@ export function parseScript(text, options = {}) {
                locator: loc, attribute, value, line: lineNo });
         break;
       }
-      case 'adisplayed': case 'ahidden': case 'aenabled': case 'adisabled': case 'aselected': {
+      case 'adisplayed': case 'ahidden': case 'aenabled': case 'adisabled': case 'aselected':
+      case 'aunselected': case 'afocused': case 'aunfocused': {
         if (!args[0]) throw new Error(`第 ${lineNo} 行: ${cmdWord} 需要 identifier 或定位表达式`);
         const loc = locatorFromToken(args[0]);
         const kindMap = { adisplayed: 'displayed', ahidden: 'hidden',
-                          aenabled: 'enabled', adisabled: 'disabled', aselected: 'selected' };
+                          aenabled: 'enabled', adisabled: 'disabled', aselected: 'selected',
+                          aunselected: 'unselected', afocused: 'focused', aunfocused: 'unfocused' };
         emit({ type: 'assert', kind: kindMap[canonical], locator: loc, value: null, line: lineNo });
         break;
       }
@@ -892,6 +897,7 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   查找 <定位>                         输出元素属性
   断言属性 <定位> <属性> 包含|等于 值   e.g. 断言属性 id=slider.demo value 等于 50
   断言显示/断言隐藏/断言可用/断言不可用/断言选中 <定位>
+  断言未选中/断言聚焦/断言失焦 <定位>
   等待出现/等待消失/等待显示/等待隐藏/等待可用/等待不可用 <定位> [秒]
   等待选中/等待取消选中/等待聚焦/等待失焦 <定位> [秒]
   等待文本 <定位> 包含|等于 <文本> [秒]

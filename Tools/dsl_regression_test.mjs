@@ -184,5 +184,11 @@ const countFail = await runSteps(parseScript('断言数量 class=UIButton 至少
   async () => ({ ok: true, data: { count: 2, elements: [{}, {}] } }));
 assert.equal(countFail.ok, false);
 assert.match(countFail.results[0].detail, /实际数量=2/);
+assert.equal(parseScript('断言未选中 switch.demo')[0].kind, 'unselected');
+assert.equal(parseScript('断言聚焦 field.input')[0].kind, 'focused');
+assert.equal(parseScript('断言失焦 field.input')[0].kind, 'unfocused');
+const stateOutcome = await runSteps(parseScript('断言未选中 switch.demo\n断言聚焦 field.input'),
+  async () => ({ ok: true, data: { selected: false, focused: true } }));
+assert.equal(stateOutcome.ok, true);
 
-console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/正则提取/数量断言）');
+console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/数量与状态断言）');
