@@ -147,6 +147,37 @@ const setOutcome = await runSteps(parseScript('设置变量 prefix 订单\n剪�
 assert.equal(setOutcome.ok, true);
 assert.equal(clipboardText, '订单-001');
 assert.equal(parseScript('设置变量 empty ""')[0].value, '');
+// 计算变量：仅支持 + - * / % 与括号，不使用 eval
+const calcStep = parseScript('计算变量 total 1 + 2 * 3')[0];
+assert.equal(calcStep.type, 'calc_variable');
+assert.equal(calcStep.expression, '1 + 2 * 3');
+assert.equal(parseScript('计算变量 total (1 + 2) * 3')[0].expression, '(1 + 2) * 3');
+let calcText = null;
+const calcOutcome = await runSteps(parseScript('设置变量 base 10\n计算变量 total ${base} * 2 + 5\n剪贴板 设置 ${total}'),
+  async (action, params) => {
+    if (action === 'clipboard_set') calcText = params.text;
+    return { ok: true, data: {} };
+  });
+assert.equal(calcOutcome.ok, true);
+assert.equal(calcText, '25');
+assert.equal(calcOutcome.results[1].detail, 'total=25');
+const calcFormat = await runSteps(parseScript('计算变量 a 0.1 + 0.2\n计算变量 b -5 + 2\n计算变量 c 7 % 4\n计算变量 d "${a} * 10"'),
+  async () => ({ ok: true, data: {} }));
+assert.equal(calcFormat.ok, true);
+assert.deepEqual(calcFormat.results.map((r) => r.detail), ['a=0.3', 'b=-3', 'c=3', 'd=3']);
+// 解析期只校验语法，不因运行时占位符为 0 误判除零
+assert.equal(parseScript('计算变量 y 10 / ${x}')[0].expression, '10 / ${x}');
+assert.throws(() => parseScript('计算变量'), /需要 <名称> <表达式>/);
+assert.throws(() => parseScript('计算变量 1bad 1 + 1'), /需要 <名称> <表达式>/);
+assert.throws(() => parseScript('计算变量 x 1 +'), /表达式无效/);
+assert.throws(() => parseScript('计算变量 x (1 + 2'), /缺少右括号/);
+assert.throws(() => parseScript('计算变量 x 2 ^ 3'), /不支持的字符/);
+const calcBadVar = await runSteps(parseScript('设置变量 s 文本\n计算变量 n ${s} + 1'), async () => ({ ok: true, data: {} }));
+assert.equal(calcBadVar.ok, false);
+assert.match(calcBadVar.results[1].detail, /表达式计算失败/);
+const calcDivZero = await runSteps(parseScript('计算变量 n 5 / 0'), async () => ({ ok: true, data: {} }));
+assert.equal(calcDivZero.ok, false);
+assert.match(calcDivZero.results[0].detail, /除数为 0/);
 const extract = parseScript('提取变量 count label.counter text "Count: (\\d+)"')[0];
 assert.equal(extract.type, 'extract_variable');
 assert.equal(extract.pattern, 'Count: (\\d+)');
@@ -335,4 +366,4 @@ assert.throws(() => parseScript('如果 断言存在 a\n结束循环'), /结束�
 assert.throws(() => parseScript('如果 重试 2 断言存在 a\n结束如果'), /重试命令不能嵌套/);
 assert.throws(() => parseScript(Array(17).fill('如果 断言存在 a').join('\n')), /16 层/);
 
-console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/数量与状态断言/条件块/异常隔离）');
+console.log('DSL 回归通过（循环/定位/等待/重试/可选步骤/变量/计算变量/数量与状态断言/条件块/异常隔离）');

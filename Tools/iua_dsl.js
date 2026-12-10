@@ -46,6 +46,7 @@ const ALIASES = {
   '提取变量': 'extractvar', 'extract-var': 'extractvar', 'extract-variable': 'extractvar',
   '设置变量': 'setvar', 'set-var': 'setvar', 'set-variable': 'setvar',
   '保存变量': 'savevar', 'save-var': 'savevar', 'save-variable': 'savevar',
+  '计算变量': 'calcvar', 'calc-var': 'calcvar', 'calc': 'calcvar',
   '无障碍检查': 'accessaudit', 'accessibility-audit': 'accessaudit', 'accessibilityaudit': 'accessaudit',
   '断言值': 'avalue', 'assert-value': 'avalue',
   '断言外观': 'alook', 'assert-look': 'alook', 'assert-appearance': 'alook',
@@ -168,6 +169,72 @@ export function expandVariables(text) {
     .replace(/\$\{date\}/g, vars.date)
     .replace(/\$\{uuid\}/g, vars.uuid)
     .replace(/\$\{env\.([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, k) => process.env[k] ?? '');
+}
+
+/**
+ * 计算算术表达式（+ - * / % 与括号，支持一元正负），不使用 eval。
+ * options.checkOnly 仅校验语法，不因除零报错（供解析期校验变量占位符使用）。
+ */
+export function evalArithmetic(input, options = {}) {
+  const checkOnly = !!options.checkOnly;
+  const text = String(input ?? '');
+  const tokens = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (/[0-9.]/.test(ch)) {
+      let num = '';
+      while (i < text.length && /[0-9.]/.test(text[i])) num += text[i++];
+      if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(num)) throw new Error(`无效数字 "${num}"`);
+      tokens.push(num);
+      continue;
+    }
+    if ('+-*/%()'.includes(ch)) { tokens.push(ch); i++; continue; }
+    throw new Error(`不支持的字符 "${ch}"`);
+  }
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const parseExpression = () => {
+    let value = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = tokens[pos++];
+      const right = parseTerm();
+      value = op === '+' ? value + right : value - right;
+    }
+    return value;
+  };
+  const parseTerm = () => {
+    let value = parseFactor();
+    while (peek() === '*' || peek() === '/' || peek() === '%') {
+      const op = tokens[pos++];
+      const right = parseFactor();
+      if ((op === '/' || op === '%') && right === 0 && !checkOnly) throw new Error('除数为 0');
+      value = op === '*' ? value * right : op === '/' ? value / right : value % right;
+    }
+    return value;
+  };
+  const parseFactor = () => {
+    const token = peek();
+    if (token === undefined) throw new Error('表达式不完整');
+    if (token === '(') {
+      pos++;
+      const value = parseExpression();
+      if (peek() !== ')') throw new Error('缺少右括号');
+      pos++;
+      return value;
+    }
+    if (token === '-') { pos++; return -parseFactor(); }
+    if (token === '+') { pos++; return parseFactor(); }
+    const value = Number(token);
+    if (Number.isNaN(value)) throw new Error(`意外的符号 "${token}"`);
+    pos++;
+    return value;
+  };
+  const value = parseExpression();
+  if (pos !== tokens.length) throw new Error(`多余的内容 "${tokens[pos]}"`);
+  if (!checkOnly && !Number.isFinite(value)) throw new Error('结果不是有限数值');
+  return checkOnly ? value : Number(value.toPrecision(12));
 }
 
 function isQuoteDelimiter(text, index) {
@@ -598,6 +665,17 @@ export function parseScript(text, options = {}) {
         emit({ type: 'set_variable', name: args[0], value, line: lineNo });
         break;
       }
+      case 'calcvar': {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0] || '')) {
+          throw new Error(`第 ${lineNo} 行: 计算变量 需要 <名称> <表达式>`);
+        }
+        const expression = unquoteArg(tailAfterArgs(rest, 1));
+        if (!expression) throw new Error(`第 ${lineNo} 行: 计算变量 需要 <名称> <表达式>`);
+        try { evalArithmetic(expression.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '0'), { checkOnly: true }); }
+        catch (error) { throw new Error(`第 ${lineNo} 行: 计算变量 表达式无效: ${error.message}`); }
+        emit({ type: 'calc_variable', name: args[0], expression, line: lineNo });
+        break;
+      }
       case 'savevar': {
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0] || '') || !args[1]) {
           throw new Error(`第 ${lineNo} 行: 保存变量 需要 <名称> <定位> [属性]`);
@@ -985,6 +1063,7 @@ export const DSL_HELP = `支持的命令（# 为注释）:
   提取变量 <名称> <定位> <属性> <正则>
   设置变量 <名称> <值>（后续用 \${名称} 引用）
   保存变量 <名称> <定位> [属性]
+  计算变量 <名称> <表达式>（+ - * / % 与括号，仅数值）
   无障碍检查 [最大问题数]
   性能开始 [间隔秒] / 性能标记 <名称> / 性能结束
   元素截图 <定位> [文件名]             页面源码 [文件名]

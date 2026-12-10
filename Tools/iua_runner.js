@@ -17,6 +17,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evalArithmetic } from './iua_dsl.js';
 
 const BASELINE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'baselines');
 
@@ -89,6 +90,17 @@ async function executeStep(step, send, opts, variables, depth) {
       variables[step.name] = step.value;
       pass = true;
       detail = `${step.name}="${step.value}"`;
+    } else if (step.type === 'calc_variable') {
+      kind = 'variable';
+      desc = `计算变量 ${step.name}`;
+      try {
+        const value = evalArithmetic(step.expression);
+        variables[step.name] = String(value);
+        pass = true;
+        detail = `${step.name}=${variables[step.name]}`;
+      } catch (error) {
+        detail = `表达式计算失败: ${error.message}（${step.expression}）`;
+      }
     } else if (step.type === 'variable' || step.type === 'extract_variable') {
       kind = 'variable';
       desc = `${step.type === 'extract_variable' ? '提取变量' : '保存变量'} ${step.name} ${step.locator?.value ?? ''}.${step.attribute}`;

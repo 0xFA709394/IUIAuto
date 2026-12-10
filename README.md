@@ -282,6 +282,7 @@ JSON 包含完整步骤、状态和性能数据；JUnit XML 使用标准 `testsu
 | 提取变量 <名称> <定位> <属性> <正则> | extract-var | `提取变量 count label.counter text "Count: (\d+)"`；优先取第一捕获组 |
 | 设置变量 <名称> <值> | set-var | `设置变量 prefix 订单`，后续用 `${prefix}-001` 引用 |
 | 保存变量 <名称> <定位> [属性] | save-var | `保存变量 current label.counter text`，后续用 `${current}` 引用 |
+| 计算变量 <名称> <表达式> | calc-var | `计算变量 total ${count} * 2 + 1`（`+ - * / %` 与括号，不使用 eval；除零/非数值失败） |
 | 无障碍检查 [最大问题数] | accessibility-audit | `无障碍检查 50`（返回缺失名称、重复 id、隐藏元素和过小目标） |
 | 断言值 <标识> 包含/等于 值 | assert-value | `断言值 slider.demo 等于 50`（slider/switch 值） |
 | 可选 <单步命令> | optional | `可选 点击 btn.close`（失败记为跳过并继续，可与重试组合） |
